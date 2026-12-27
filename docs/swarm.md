@@ -47,6 +47,13 @@ This path has been tested with simulated deliveries only.
 
 ## Limit spending on a GitHub repository
 
+On the account page, enter the GitHub name, for example `acme/shop`. The page can verify the
+repository when `GET /swarm/limits` returns `repositoryLookup: true`. With that page's token,
+`POST /swarm/limits/resolve` accepts `{"repository":"acme/shop"}` and returns the canonical name
+and numeric `repositoryId`. Connect GitHub on the console first if prompted. The check reads no
+issue and starts no run. Verify the name again before saving and check that the ID still matches.
+For a project, verify each of the 2–20 repositories and send the distinct IDs as `projectRepositoryIds`.
+
 Use the numeric `terms.repository.repositoryId` from a preview. The owner's console can send
 `POST /swarm/limits/lower` with, for example, `{"repositoryId":7001,"perDayMicros":2000000}`
 for 2 USD per UTC day. Add `perRunMicros` or `perMonthMicros` for the other periods. Only the trusted

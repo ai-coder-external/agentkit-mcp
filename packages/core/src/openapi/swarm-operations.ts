@@ -21,10 +21,11 @@ import {
   GitHubSignInBody,
   LowerLimitsBody,
   PreviewBody,
+  ResolveLimitRepositoryBody,
   SetLimitsBody,
 } from '../modules/swarm/schemas.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
-import { GITHUB_SIGN_IN_TTL_MS, type GitHubView } from '../swarm/github-access.js';
+import { GITHUB_SIGN_IN_TTL_MS, type GitHubView, type LimitRepository } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
 import type {
   ApprovalView,
@@ -383,6 +384,12 @@ const SwarmRunResult = z.object({
 const stoppedAt = time().nullable().describe('When the owner stopped Swarm; null while new runs are allowed');
 
 const SwarmLimits = z.object({
+  repositoryLookup: z
+    .literal(true)
+    .optional()
+    .describe(
+      'Only for the trusted account page with a configured GitHub connector. The owner may still need to connect GitHub.',
+    ),
   perRunMicros: count().nullable().describe('What each new run may cost at most; null is no limit'),
   perDayMicros: count().nullable().describe('What the runs started on one UTC day may cost together; null is no limit'),
   perMonthMicros: count()
@@ -478,6 +485,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmDecisionRequest: DecisionBody,
   SwarmLowerLimitsRequest: LowerLimitsBody,
   SwarmSetLimitsRequest: SetLimitsBody,
+  SwarmResolveLimitRepositoryRequest: ResolveLimitRepositoryBody,
   SwarmGitHubConnectRequest: GitHubConnectBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
@@ -565,6 +573,10 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   }) satisfies z.ZodType<ControlsView>,
   SwarmLimits,
   SwarmLimitsLowered,
+  SwarmLimitRepository: RepositoryTargetSchema.pick({
+    repository: true,
+    repositoryId: true,
+  }) satisfies z.ZodType<LimitRepository>,
   SwarmGitHub,
   SwarmGitHubSignIn: z.object({ url: z.string().describe('The GitHub page the person signs in on') }),
   SwarmStopped: z.object({ stoppedAt, runs: count().describe('Runs being ended') }),
@@ -895,6 +907,28 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     summary: 'Read what runs may cost, each and per day, and what is left of today',
     description: `${OWNER_ALSO} So does the token of the account page, as for \`PUT\`.`,
     ok: { 200: 'SwarmLimits' },
+  },
+  {
+    access: 'swarm',
+    tag: 'swarm-owner',
+    scopes: [SCOPES.mcpManage],
+    forbidden: [SCOPES.swarmRun, SCOPES.swarmManage, SCOPES.mcpInvoke],
+    method: 'post',
+    path: '/swarm/limits/resolve',
+    operationId: 'resolveSwarmLimitRepository',
+    summary: 'Verify a GitHub repository for a spending limit on the account page',
+    description:
+      'Only for a person signed in directly with the account client (`SWARM_LIMITS_CLIENT_ID`). Uses the connected GitHub account to verify current push permission and App access. Returns only the canonical name and numeric ID. Reads no issue and changes no limits. Up to 60 lookups a minute and 1,000 a UTC day per owner.',
+    body: 'SwarmResolveLimitRepositoryRequest',
+    ok: { 200: 'SwarmLimitRepository' },
+    buckets: ['swarm_repository_lookup'],
+    errors: errors(
+      'coding_unavailable',
+      'github_not_connected',
+      'repository_not_allowed',
+      'branch_not_found',
+      'github_unavailable',
+    ),
   },
   {
     access: 'swarm',

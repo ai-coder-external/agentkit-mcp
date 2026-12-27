@@ -86,6 +86,9 @@ export const COMPLETIONS_PER_MINUTE = 300;
 export const COMPLETIONS_PER_DAY = 20_000;
 /** Largest number of management API changes (any method but GET/HEAD) one owner may make per minute. */
 export const API_MUTATIONS_PER_MINUTE = 30;
+/** The account page may verify a project of twenty repositories twice, before showing and saving it. */
+export const SWARM_REPOSITORY_LOOKUPS_PER_MINUTE = 60;
+export const SWARM_REPOSITORY_LOOKUPS_PER_DAY = 1_000;
 /** Upstream OAuth authorizations one owner may start per hour; each start may contact a third party. */
 export const OAUTH_STARTS_PER_HOUR = 30;
 /**

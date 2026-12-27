@@ -29,6 +29,8 @@ export interface GitHubView {
   fixesChecks?: true;
   reviewFeedback?: true;
 }
+/** The only GitHub facts used to select a repository on the account page. */
+export type LimitRepository = Pick<RepositoryTarget, 'repository' | 'repositoryId'>;
 /** Ends the working runs of an owner that act on GitHub. */
 const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?
   WHERE owner = ? AND phase IN ('starting', 'running') AND installation_id IS NOT NULL`;
@@ -99,8 +101,43 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
     };
   }
 
+  // Both coding work and a spending limit require the same live App and user permissions.
+  async function resolveTarget(owner: string, repository: string, issue: number | null, baseBranch?: string) {
+    if (!connector) return unavailable();
+    const person = await account(owner);
+    if (!person) return notConnected();
+    const answer = await connector.resolve({
+      userId: person.github_user_id,
+      repository,
+      issue,
+      baseBranch: baseBranch ?? null,
+    });
+    if (!answer.ok) return refusedBy(answer);
+    const { target, installationId } = answer;
+    const other = target.issue !== issue || (baseBranch !== undefined && target.baseBranch !== baseBranch);
+    if (other || (answer.issue !== null) !== (issue !== null)) {
+      return fail('github_unavailable', 'GitHub did not answer as expected');
+    }
+    return ok({ target, installationId, userId: person.github_user_id, issue: answer.issue });
+  }
+
   return {
     view,
+
+    async limitRepository(owner: string, name: string): Promise<SwarmResult<LimitRepository>> {
+      const found = await resolveTarget(owner, name, null);
+      if (!found.ok) {
+        // A connector's failure text may mention a private repository or a GitHub user.
+        const { code } = found.error;
+        if (code === 'github_not_connected') return notConnected();
+        if (code === 'coding_unavailable') return unavailable();
+        return fail(code === 'issue_not_usable' ? 'github_unavailable' : code, 'Could not verify this repository');
+      }
+      const { repository, repositoryId } = found.value.target;
+      if (repository.toLowerCase() !== name.toLowerCase())
+        return fail('github_unavailable', 'GitHub did not answer as expected');
+      return ok({ repository, repositoryId });
+    },
 
     /** A new sign-in, which replaces one the owner did not finish. Only a hash of its state is stored. */
     async begin(owner: string, updatesDraft = true, reviews = false): Promise<SwarmResult<{ url: string }>> {
@@ -213,24 +250,12 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       const asked = input.repository;
       if (!asked) return ok({ instructions, repository: null, installationId: null, userId: null });
       if ('provider' in asked) return fail('invalid_request', 'Name the repository as owner/name');
-      if (!connector) return unavailable();
-      const person = await account(owner);
-      if (!person) return notConnected();
       const issue = asked.issue ?? null;
-      const answer = await connector.resolve({
-        userId: person.github_user_id,
-        repository: asked.repository,
-        issue,
-        baseBranch: asked.baseBranch ?? null,
-      });
-      if (!answer.ok) return refusedBy(answer);
-      const { target, installationId } = answer;
-      const other =
-        target.issue !== issue || (asked.baseBranch !== undefined && target.baseBranch !== asked.baseBranch);
-      if (other || (answer.issue !== null) !== (issue !== null)) {
-        return fail('github_unavailable', 'GitHub did not answer as expected');
-      }
-      const found = { repository: target, installationId, userId: person.github_user_id };
+      const resolved = await resolveTarget(owner, asked.repository, issue, asked.baseBranch);
+      if (!resolved.ok) return resolved;
+      const answer = resolved.value;
+      const { target, installationId, userId } = answer;
+      const found = { repository: target, installationId, userId };
       if (!answer.issue) return ok({ instructions, ...found });
       const quoted = withIssue(instructions, `#${issue} of ${target.repository}`, answer.issue);
       return quoted === null

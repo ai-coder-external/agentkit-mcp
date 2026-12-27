@@ -28,6 +28,8 @@ import {
   OBSERVABILITY_QUERIES_PER_DAY,
   OBSERVABILITY_QUERIES_PER_MINUTE,
   PURGE_COUNTER_ROUNDS,
+  SWARM_REPOSITORY_LOOKUPS_PER_DAY,
+  SWARM_REPOSITORY_LOOKUPS_PER_MINUTE,
   TOOL_CALL_WINDOW_MS,
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_WINDOW,
@@ -38,7 +40,7 @@ import { pause } from './pause.js';
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
  * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts,
  * `subscriptions/listen` stream opens, artifact transfer requests, observability queries or capability searches and routing
- * decisions per owner, or requests to the
+ * decisions and Swarm repository lookups per owner, or requests to the
  * unauthenticated OAuth callback routes or enterprise token endpoint per client address.
  */
 export type RateLimitBucket =
@@ -53,6 +55,7 @@ export type RateLimitBucket =
   | 'artifact_transfer'
   | 'observability_query'
   | 'decision_query'
+  | 'swarm_repository_lookup'
   | 'api_webhook';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
@@ -67,6 +70,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'artifact_transfer',
   'observability_query',
   'decision_query',
+  'swarm_repository_lookup',
   'api_webhook',
 ];
 
@@ -118,6 +122,11 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   decision_query: [
     { windowMs: MINUTE_MS, limit: DECISION_QUERIES_PER_MINUTE },
     { windowMs: DAY_MS, limit: DECISION_QUERIES_PER_DAY },
+  ],
+  // Looking up a repository must leave the owner's budget for setting or lowering a limit intact.
+  swarm_repository_lookup: [
+    { windowMs: MINUTE_MS, limit: SWARM_REPOSITORY_LOOKUPS_PER_MINUTE },
+    { windowMs: DAY_MS, limit: SWARM_REPOSITORY_LOOKUPS_PER_DAY },
   ],
   // Keyed by the receiver's public id once it is found, so an unknown id costs no counter.
   api_webhook: [{ windowMs: MINUTE_MS, limit: API_WEBHOOKS_PER_MINUTE }],
@@ -485,6 +494,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     artifact_transfer: 'artifact transfer requests',
     observability_query: 'observability queries',
     decision_query: 'capability searches and routing decisions',
+    swarm_repository_lookup: 'Swarm repository lookups',
     api_webhook: 'webhook deliveries to one receiver',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;

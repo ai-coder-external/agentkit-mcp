@@ -857,7 +857,7 @@ is no tool, route or advertised scope.
 | The owner, on the console's client | `swarm:manage` | `/swarm/approvals*`, `/swarm/controls*`, `/swarm/clients/{clientId}/{revoke,allow}`, `/swarm/limits` to read and `/swarm/limits/lower`, and the actions `raise_cap` and `resolve_approval` of `POST /swarm/runs/{runId}/commands`; REST only, never an MCP tool |
 | The owner, on the console's client | `swarm:manage` | With `SWARM_GITHUB_ENABLED`: `GET /swarm/github`, `POST /swarm/github/{connect,complete,disconnect}`; REST only, never an MCP tool                                                                                                                              |
 | The owner, on the console's client | `swarm:manage` | Unless `SWARM_LIVE_OUTPUT_ENABLED` is off: `GET /swarm/runs/{runId}/assignments/{assignmentId}/output`, what the commands of an agent print; REST only, never an MCP tool                                                                                       |
-| The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`: read both limits, and set, raise or remove them; REST only, never an MCP tool and only the client `SWARM_LIMITS_CLIENT_ID`                                                                                                       |
+| The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`, `POST /swarm/limits/resolve` for repository lookup. REST only, with the trusted client `SWARM_LIMITS_CLIENT_ID`.                                                                                                                 |
 
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
   sees all of the owner's runs. Everything else answers `not_found`.
@@ -912,6 +912,17 @@ is no tool, route or advertised scope.
   `PUT /swarm/limits` and `swarm_limits` take `perMonthMicros` and `clientId`; an app can name only its
   own client id, the person any. `PUT` leaves the month unchanged when `perMonthMicros` is left out, and
   any change of any limit changes the one `version`. An app is listed only its own limits (`apps`).
+- **Repository lookup.** `GET` and `PUT /swarm/limits` include `repositoryLookup: true` only for
+  the trusted account client when the gateway has a GitHub connector. This signals availability.
+  The person may still need to connect GitHub. `POST /swarm/limits/resolve` accepts only
+  `{"repository":"owner/name"}` and uses the same account gate as `PUT`, including the forbidden
+  scopes. The connector verifies the App's access and the connected user's current push permission.
+  A successful response contains only `repository` and `repositoryId`. No issue is requested.
+  No run, approval, hold or limit changes. Without a configured connector the account receives
+  `409 coding_unavailable`. A missing connection gives `409 github_not_connected`. Missing access
+  gives `403 repository_not_allowed`. Audit event `swarm.limits.resolve` records the ID on success
+  and the error code on denial. The separate `swarm_repository_lookup` limit allows 60 checks a
+  minute and 1,000 per UTC day per owner. Excess calls receive `429 rate_limited` with `Retry-After`.
 - **Repository limits.** For one GitHub repository, use its positive numeric `repositoryId` on
   `POST /swarm/limits/lower` from the owner console, or on `PUT /swarm/limits` from the account page.
   Supplying a `clientId` at the same time is invalid. Only the owner sees `repositories` on

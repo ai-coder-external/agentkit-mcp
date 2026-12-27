@@ -333,13 +333,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(30);
+    expect(swarm.length).toBe(31);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(20);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(21);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -359,7 +359,7 @@ describe('OpenAPI contract', () => {
   it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
     const mounted = await mountedRoutes({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
     expect([...mounted].filter((op) => op.endsWith('/output'))).toEqual([]);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(19);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(20);
   });
 
   it('mounts the preview route only with SWARM_PREVIEW_DOMAIN', async () => {
@@ -471,15 +471,16 @@ describe('OpenAPI contract', () => {
         // token that runs nothing. Stopping is never rate limited.
         if (tags.includes('swarm') || tags.includes('swarm-owner')) {
           const decides = tags.includes('swarm-owner');
-          // Raising a limit takes the token of the account page, which the console never holds.
-          const raises = path === '/swarm/limits' && method === 'put';
+          // Limit changes and repository lookup take the account page token, which the console never holds.
+          const account = (path === '/swarm/limits' && method === 'put') || path === '/swarm/limits/resolve';
           expect(op['x-required-scopes'], `${method} ${path}`).toEqual([
-            raises ? 'mcp:manage' : decides ? 'swarm:manage' : expect.stringMatching(/^swarm:(read|run)$/),
+            account ? 'mcp:manage' : decides ? 'swarm:manage' : expect.stringMatching(/^swarm:(read|run)$/),
           ]);
           expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual(
-            raises ? ['swarm:run', 'swarm:manage', 'mcp:invoke'] : decides ? ['swarm:run', 'mcp:invoke'] : undefined,
+            account ? ['swarm:run', 'swarm:manage', 'mcp:invoke'] : decides ? ['swarm:run', 'mcp:invoke'] : undefined,
           );
           if (/\/(stop|revoke)$/.test(path)) expect(op['x-rate-limit-buckets']).toBeUndefined();
+          if (path === '/swarm/limits/resolve') expect(op['x-rate-limit-buckets']).toEqual(['swarm_repository_lookup']);
           continue;
         }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and
