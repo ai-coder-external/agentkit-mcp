@@ -240,10 +240,16 @@ export interface TeamTask {
   saved?: string | null;
 }
 
+/** The same request goes to the owner and to each agent making a change, before any quoted issue. */
+export const CODING_CHECKS =
+  'Unless the owner asks otherwise, build, lint, check types and run relevant tests where available. Inspect the diff. Report what passed, what failed and what you skipped and why.';
+
 /** What a run does and may cost. Where a person is asked first, they approve exactly this. */
 export interface SwarmTerms {
   goal: string;
   instructions: string;
+  /** Requested checks, not results. Absent for research and earlier approvals. */
+  acceptanceChecks?: string;
   profile: RunRequest['profile'];
   capabilities: RunRequest['capabilities'];
   model: RunRequest['model'];
@@ -352,6 +358,7 @@ export function termsOf(
   return {
     goal: input.goal,
     instructions: work.instructions,
+    ...(work.repository && { acceptanceChecks: CODING_CHECKS }),
     profile: input.profile,
     // Tools instead of the web, never with it: a tool result and a web request are a way out for data.
     capabilities: pins ? ['tools.read'] : capabilitiesOf(input.profile, work.installationId !== null, offered),

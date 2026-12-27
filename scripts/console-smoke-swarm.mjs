@@ -377,13 +377,19 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
 
     // An agent asks for more than the limit; the person sees exactly what a yes allows and gives it by keyboard.
     const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
-    await api('/runs', coding);
+    const requested = (await api('/runs', coding)).approval.terms;
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('heading', { name: CODING.goal }).waitFor();
     const terms = await page.locator('.swarm-card').first().textContent();
     check(
       ['acme/shop', '#42', '$1.00', 'hour', 'Standard'].every((text) => terms?.includes(text)),
       'the approval shows the repository, issue, limit, time limit and privacy',
+    );
+    check(
+      ['Base commit', requested.repository.baseSha, 'Checks requested', requested.acceptanceChecks].every((text) =>
+        terms?.includes(text),
+      ),
+      'the approval shows the exact base commit and the checks requested of the coding agent',
     );
     check(
       ['Token limit', '500,000 tokens', 'Tool call limit', '200 tool calls'].every((text) => terms?.includes(text)),

@@ -74,6 +74,7 @@ const dataHandling = z
 const SwarmTerms = z.object({
   goal: z.string(),
   instructions: z.string(),
+  acceptanceChecks: z.string().optional().describe('Checks requested of each coding agent before delivery'),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
   model: z.object({ provider: z.enum(['deepseek', 'opencode-go']), model: z.string() }),

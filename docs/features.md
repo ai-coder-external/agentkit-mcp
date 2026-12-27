@@ -1071,6 +1071,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     in; agents get no address. It is unreviewed code, so the page warns before opening. It closes when the
     agent finishes, waits or publishes, and when the run is paused, cancelled or stopped
     ([ADR 0069](adr/0069-live-preview-isolation.md)).
+  - For coding, the preview and approval show `terms.acceptanceChecks`. By default each agent making a change
+    is asked to build, lint, check types, run relevant tests and inspect the diff. Give specific directions
+    in `instructions`. The checks share the space for instructions with those directions and the quoted issue.
+    Look at the agent's report for what passed, failed or was skipped and why.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run

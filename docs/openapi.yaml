@@ -29577,6 +29577,9 @@ components:
               type: string
             instructions:
               type: string
+            acceptanceChecks:
+              description: "Checks requested of each coding agent before delivery"
+              type: string
             profile:
               type: string
               enum:
@@ -29933,6 +29936,9 @@ components:
             goal:
               type: string
             instructions:
+              type: string
+            acceptanceChecks:
+              description: "Checks requested of each coding agent before delivery"
               type: string
             profile:
               type: string
