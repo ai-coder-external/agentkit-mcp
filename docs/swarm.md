@@ -167,6 +167,12 @@ of the caller's own connected servers that only read, for example "check the ope
 - For an API Vault REST operation, preview and start check the active environment. If it requires approval
   or denies the call, the gateway returns `tool_not_usable` before spending. The gateway checks again
   on every call, including calls made after a policy change.
+- Preview returns a `grantRef` and `grantExpiresAt` for each eligible cloud API Vault operation. Copy
+  `connection`, `tool` and `grantRef` into `tools` at start and on retries. This pins the operation and its
+  environment to the preview. The grant expires with the preview's access token or after two hours, whichever
+  comes first. A pending spending request expires with it. A running agent can still use its other tools.
+  A reference gives no extra access and never contains a credential. Existing calls by name alone still
+  resolve the current operation at start. Device leases and `akvault://` references cannot be used.
 - No file is stored for an answer: one that is binary or too large is left out or refused.
 - The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
   **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end. Revoking the

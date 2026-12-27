@@ -488,9 +488,12 @@ describe('connected tools of a run', () => {
     });
     const tools = [{ connection: choice.connection, tool: choice.name }];
     const quote = await h.api('POST', '/swarm/quotes', h.agent, { goal, tools });
-    expect(quote.json.terms.tools).toEqual([{ ...tools[0], alias: 'billing_get_user' }]);
+    expect(quote.json.terms.tools).toEqual([
+      { ...tools[0], alias: 'billing_get_user', grantRef: expect.any(String), grantExpiresAt: expect.any(Number) },
+    ]);
+    const { grantRef } = quote.json.terms.tools[0];
     expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
-    const start = await h.start(h.work(tools, { goal }));
+    const start = await h.start(h.work([{ ...tools[0], grantRef }], { goal }));
     expect(start.json.status).toBe('started');
     expect(rest.count()).toBe(0);
 
@@ -522,10 +525,107 @@ describe('connected tools of a run', () => {
     ]);
     const run = await h.db.prepare('SELECT request, connected_tools FROM swarm_runs').first();
     const records = JSON.stringify({ run, audit, history });
+    expect(records).not.toContain(grantRef);
+    expect(JSON.stringify(answer)).not.toContain(grantRef);
     expect(records).not.toContain('private-id');
     expect(records).not.toMatch(/\bAda\b/);
     const visible = JSON.stringify({ route, quote: quote.json, start: start.json, answer, records });
     expect(canaryForms().some((form) => visible.includes(form))).toBe(false);
+  });
+
+  it('pins a cloud reference through an approval, checks it at each call and never renews it on replay', async () => {
+    const { h, rest, work, preview } = await setupRestRead();
+    const { connection, tool, grantRef, grantExpiresAt } = (await preview()).json.terms.tools[0];
+    expect(grantExpiresAt).toBeGreaterThan(Date.now());
+    const tools = [{ connection, tool, grantRef }];
+    const pinned = { ...work, tools };
+    const again = await h.api('POST', '/swarm/quotes', h.agent, { goal: work.goal, tools });
+    expect(again.json.terms.tools[0]).toMatchObject({ grantRef, grantExpiresAt });
+    await h.limit();
+    const asked = await h.start(pinned);
+    expect(asked.json.status).toBe('approval_required');
+    expect(asked.json.approval.expiresAt).toBe(grantExpiresAt);
+    expect(asked.json.approval.terms.tools[0]).toEqual({ alias: 'billing_read', connection, tool, grantExpiresAt });
+    expect(JSON.stringify(asked.json)).not.toContain(grantRef);
+    expect((await h.approve(asked.json.approval.approvalId)).json.expiresAt).toBe(grantExpiresAt);
+    expect((await h.start(work)).json.code).toBe('approval_mismatch');
+    const started = await h.start(pinned);
+    const runId = started.json.run.runId;
+    expect((await h.call(runId, 'billing_read')).isError).toBe(false);
+    h.later(grantExpiresAt - Date.now() + 1);
+    expect((await h.call(runId, 'billing_read')).text).toContain('expired');
+    expect((await h.start(pinned)).json.run.runId).toBe(runId);
+    expect((await h.start(work)).json.code).toBe('idempotency_conflict');
+    expect(rest.count()).toBe(1);
+    expect(await auditRows(h, 'swarm.tool.call')).toContainEqual(
+      expect.objectContaining({ outcome: 'denied', detail: expect.objectContaining({ reason: 'grant_expired' }) }),
+    );
+  });
+
+  it('refuses stale, malformed, foreign or misplaced grants before any work is admitted', async () => {
+    const { h, rest, preview } = await setupRestRead();
+    const { connection, tool, grantRef, grantExpiresAt } = (await preview()).json.terms.tools[0];
+    const pinned = h.work([{ connection, tool, grantRef }]);
+    const scope = 'swarm:read swarm:run mcp:discover mcp:invoke';
+    for (const token of [
+      await h.token(scope, 'user-1', 'other-client'),
+      await h.token(scope, 'user-1', 'client-1', { grant_id: 'different' }),
+      await h.token(scope, 'user-2'),
+    ]) {
+      expect((await h.start(pinned, token)).json.code).toBe('tool_not_usable');
+    }
+    expect((await h.start(pinned, await h.token('swarm:read swarm:run'))).json.code).toBe('insufficient_scope');
+    for (const grant of [grantRef.slice(1), 'akvault://example', ' ']) {
+      const answer = await h.start(h.work([{ connection, tool, grantRef: grant }]));
+      expect(answer.json.code).toBe('tool_not_usable');
+    }
+    expect((await h.start(h.work([{ ...ECHO, grantRef }]))).json.code).toBe('tool_not_usable');
+    expect((await h.start(h.work([{ connection, tool, grant: grantRef }]))).status).toBe(400);
+    expect((await h.start({ ...pinned, profile: 'coding' })).status).toBe(400);
+    h.later(grantExpiresAt - Date.now() + 1);
+    expect((await h.start(pinned)).json.code).toBe('tool_not_usable');
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_ledger')).toBe(0);
+    expect(rest.count()).toBe(0);
+  });
+
+  it('cannot approve or start after a pending grant expires', async () => {
+    const { h, rest, preview } = await setupRestRead();
+    const { connection, tool, grantRef, grantExpiresAt } = (await preview()).json.terms.tools[0];
+    const pinned = h.work([{ connection, tool, grantRef }]);
+    await h.limit();
+    const asked = await h.start(pinned);
+    h.later(grantExpiresAt - Date.now() + 1);
+    expect((await h.approve(asked.json.approval.approvalId)).json.code).toBe('approval_expired');
+    expect((await h.start(pinned)).json.code).toBe('approval_expired');
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    expect(rest.count()).toBe(0);
+  });
+
+  it('revoking the client stops even an unexpired grant', async () => {
+    const { h, rest, preview } = await setupRestRead();
+    const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
+    const started = await h.start(h.work([{ connection, tool, grantRef }]));
+    await h.api('POST', '/swarm/clients/client-1/revoke', h.owner, {});
+    expect((await h.call(started.json.run.runId, 'billing_read')).isError).toBe(true);
+    expect(rest.count()).toBe(0);
+  });
+
+  it('binds a preview to the active environment even when another is subsequently approved', async () => {
+    const { h, rest, base, preview } = await setupRestRead();
+    const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
+    const other = await h.api('POST', `${base}/environments`, h.manager, {
+      name: 'other',
+      baseUrl: REST_BASE_URL,
+      active: true,
+    });
+    expect(other.status).toBe(201);
+    const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
+    const { fingerprint } = (await h.api('GET', `${base}/tools`, reviewer)).json.items[0];
+    expect((await h.api('PATCH', `${base}/tools/read`, reviewer, { approve: true, fingerprint })).status).toBe(200);
+    expect((await preview()).status).toBe(200);
+    expect((await h.start(h.work([{ connection, tool, grantRef }]))).json.code).toBe('tool_not_usable');
+    expect(rest.count()).toBe(0);
   });
 
   it.each(['ask', 'deny'])('checks an active REST environment set to %s before quoting or starting', async (mode) => {
