@@ -109,6 +109,23 @@ are unknown, so gross margin is an estimate. Without figures for fees, operation
 loaded margin stays unknown. To roll back the report, use the previous script and its matching package
 version. No database change is needed.
 
+### Observed price range for delivered coding tasks
+
+Operators can run `node scripts/swarm-cost-range.mjs < observations.json` offline. It reports the lowest
+and highest simulated prices among delivered tasks, including all their attempts, in USD and credits.
+Fewer than two deliveries give a null range. The counts include undelivered tasks separately. Delivery
+does not establish acceptance. Keep these observations out of customer quotes and release decisions.
+
+Use a [redacted export](../packages/swarm/src/cost-range.ts) of one independently checked coding series
+with the same workload and configuration. Supply the Swarm arm only, with modeled charges already
+calculated at the current workspace tariff factor. Include every task and attempt. Give the full
+configuration one opaque `configurationId` and replace run and task IDs with stable aliases unique across
+the series. Omit links, prompts, account details and review text. See the
+[fixture](../packages/swarm/test/cost-range.test.ts) for the exact fields. The operator verifies the
+export is complete. The script checks the model, price version, attempt sequence and both ledger totals.
+It refuses mixed fixtures and observations, missing amounts, open costs and unverified or nonzero incidents.
+Only aggregate results leave the script. To roll back, stop using it.
+
 ## Skills
 
 With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
