@@ -1,6 +1,6 @@
 # Skills and connected tools
 
-A gateway lists the inputs `skills` and `tools` of `swarm_preview` and `swarm_start` only where its operator turned each on. When the input is not there, say that a run cannot take them here. Send the same value to both calls. How many fit is under [limits](planning.md#limits).
+A gateway lists the inputs `skills` and `tools` of `swarm_preview` and `swarm_start` only where its operator turned each on. When the input is not there, say that a run cannot take them here. Keep the same skills and tools at start, adding any grant references from the preview. How many fit is under [limits](planning.md#limits).
 
 ## Skills
 
@@ -13,3 +13,4 @@ For new `research` work, `tools` can include a read-only MCP tool or an approved
 1. If the person needs a tool and you need to find it, use `decisions_route` when available. Give it a short task without private data. Limit `kinds` to `tool`. Set `rerank` to false if the schema offers it. Treat recommendations as suggestions. Skip writes and anything that needs approval on each call.
 2. For each intended tool, copy the recommendation's `connection` and use its `name` as `tool`. Send the list to `swarm_preview`. The gateway uses the credential already stored for that connection. Never ask for a key or put a credential in a goal, file or argument.
 3. Check the plan. Tell the person that tool answers go to the model provider and are kept with the run. If the gateway returns `tool_not_usable`, explain the missing access. Never drop a tool silently. A policy change can stop a later call even after the run starts.
+4. For each cloud API Vault operation with a `grantRef` in `terms.tools`, copy only `connection`, `tool` and that exact `grantRef` into `tools` at start and on retries. It expires at `grantExpiresAt` (Unix milliseconds). Never substitute a key, a device reference or another grant. If the grant expired before the run started, preview the work again, check the new plan and use a fresh idempotency key. Never omit a refused reference to make the call succeed.

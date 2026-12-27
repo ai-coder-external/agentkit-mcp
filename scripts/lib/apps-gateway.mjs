@@ -252,11 +252,17 @@ export async function checkDisclosure({ uri, frame, height, check, pending = fal
 export async function checkScrolling({ uri, frame, check }) {
   const { nested, overflows, tabIndex, role, name } = await frame.evaluate(() => {
     const panel = document.getElementById('ak-details');
-    const scrolls = (node) =>
-      /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight;
+    const scrolls = (node) => {
+      const style = getComputedStyle(node);
+      return (
+        (/auto|scroll/.test(style.overflowY) && node.scrollHeight > node.clientHeight) ||
+        (/auto|scroll/.test(style.overflowX) && node.scrollWidth > node.clientWidth)
+      );
+    };
     return {
       nested: [...panel.querySelectorAll('*')].filter(scrolls).length,
-      overflows: panel.scrollHeight > panel.clientHeight,
+      // Wide tables can scroll sideways even when all rows fit. The view makes either axis keyboard accessible.
+      overflows: panel.scrollHeight > panel.clientHeight || panel.scrollWidth > panel.clientWidth,
       tabIndex: panel.tabIndex,
       role: panel.getAttribute('role'),
       name: panel.getAttribute('aria-label'),

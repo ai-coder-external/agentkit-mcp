@@ -4,12 +4,14 @@
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fiftyTasks } from './console-smoke-swarm-graph.mjs';
+import { reviewReplay } from './swarm-review-replay.mjs';
 
 const SAMPLES = 20;
 const TARGET_MS = 2_000;
-const staging = process.argv[2] === '--staging';
-if (process.argv.length !== (staging ? 3 : 2)) {
-  console.error('Usage: node scripts/swarm-screen-latency.mjs [--staging]');
+const mode = process.argv[2];
+const staging = mode === '--staging';
+if (process.argv.length > 3 || ![undefined, '--staging', '--sample', '--replay'].includes(mode)) {
+  console.error('Usage: node scripts/swarm-screen-latency.mjs [--staging | --sample | --replay < timings.json]');
   process.exit(2);
 }
 const origin = staging ? 'https://staging.mcp.agentkit.best' : 'https://console.test';
@@ -20,6 +22,7 @@ for (const task of working) task.state = 'running';
 const path = `/console/swarm/${run.runId}`;
 const base = `/console/api/v1/swarm/runs/${run.runId}`;
 const events = [];
+let review;
 let polls = 0;
 
 async function fixture(page) {
@@ -56,6 +59,7 @@ async function fixture(page) {
       return route.fulfill({ json: { stoppedApps: [], stoppedAt: null } });
     }
     if (pathname === base) return route.fulfill({ json: run });
+    if (review && pathname === `${base}/result`) return route.fulfill({ json: review.result() });
     if (pathname === `${base}/events`) {
       polls++;
       const after = Number(url.searchParams.get('after'));
@@ -70,9 +74,7 @@ async function fixture(page) {
   });
 }
 
-async function measure(page) {
-  await fixture(page);
-  await page.goto(origin + path);
+async function bursts(page) {
   await page.waitForFunction(() => document.querySelectorAll('.swarm-tasks .swarm-card').length === 50);
   await page.locator('#task-t4').evaluate((card) => card.scrollIntoView({ block: 'center' }));
   const samples = [];
@@ -109,15 +111,23 @@ async function measure(page) {
     );
     samples.push(Math.ceil(performance.now() - start));
   }
+  return samples;
+}
+
+async function measure(page) {
+  await fixture(page);
+  await page.goto(origin + path);
+  const samples = review ? await review.play(page) : await bursts(page);
   const sorted = samples.toSorted((a, b) => a - b);
   const p95 = sorted[Math.ceil(samples.length * 0.95) - 1];
   console.log(
     JSON.stringify({
       assets: staging ? 'staging' : 'local',
       api: 'synthetic',
+      timings: review?.source ?? 'synthetic bursts',
       width: page.viewportSize().width,
       tasks: run.assignments.length,
-      active: working.length,
+      active: review ? undefined : working.length,
       polls,
       samplesMs: samples,
       p95Ms: p95,
@@ -129,12 +139,16 @@ async function measure(page) {
 
 let browser;
 try {
+  if (mode === '--sample' || mode === '--replay') review = reviewReplay(mode, run, events);
   const { chromium } = createRequire(import.meta.url)('playwright');
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   await measure(page);
 } catch (error) {
-  console.error('Measurement incomplete. Check Playwright, Chromium and the console build.', error.name);
+  console.error(
+    'Measurement incomplete. Check the timing input, Playwright, Chromium and the console build.',
+    error.name,
+  );
   process.exitCode = 2;
 } finally {
   await browser?.close();

@@ -29732,6 +29732,12 @@ components:
                     type: string
                   tool:
                     type: string
+                  grantRef:
+                    description: "Cloud API Vault preview only. Copy into the same tool at start"
+                    type: string
+                  grantExpiresAt:
+                    description: "Unix milliseconds. After this the run cannot use this grant"
+                    type: integer
                 required:
                   - alias
                   - connection
@@ -30096,6 +30102,12 @@ components:
                     type: string
                   tool:
                     type: string
+                  grantRef:
+                    description: "Cloud API Vault preview only. Copy into the same tool at start"
+                    type: string
+                  grantExpiresAt:
+                    description: "Unix milliseconds. After this the run cannot use this grant"
+                    type: integer
                 required:
                   - alias
                   - connection
@@ -50727,7 +50739,7 @@ components:
             type: string
             maxLength: 512
         tools:
-          description: "[{connection,tool}], reads"
+          description: "Reads. Keep preview grantRef."
           type: array
           items:
             type: object
@@ -50736,9 +50748,12 @@ components:
                 type: string
               tool:
                 type: string
+              grantRef:
+                type: string
             required:
               - connection
               - tool
+            additionalProperties: false
       required:
         - goal
       additionalProperties: false
@@ -50914,7 +50929,7 @@ components:
             type: string
             maxLength: 512
         tools:
-          description: "[{connection,tool}], reads"
+          description: "Reads. Keep preview grantRef."
           type: array
           items:
             type: object
@@ -50923,9 +50938,12 @@ components:
                 type: string
               tool:
                 type: string
+              grantRef:
+                type: string
             required:
               - connection
               - tool
+            additionalProperties: false
       required:
         - idempotencyKey
         - goal

@@ -43,6 +43,30 @@ export const TaskLink = ({ task }: { task: Task }) => (
   <a href={`#${encodeURIComponent(anchorOf(task))}`}>{titleOf(task.title)}</a>
 );
 
+/** A short index for reviewing several issues without opening every agent. Links stay on this page. */
+function IssueIndex({ tasks, run, events }: { tasks: Task[]; run: SwarmRunView; events: SwarmEvent[] }) {
+  if (!run.repository) return null;
+  const issues = tasks.filter(({ number }) => number !== undefined);
+  if (issues.length < 2) return null;
+  const saved = new Set(events.filter((event) => event.type === 'checkpoint.saved').map((event) => event.assignmentId));
+  return (
+    <ul class="swarm-issues" aria-label="Jump to an issue">
+      {issues.map((task) => {
+        const draft = task.effects.some((effect) => effect.kind === 'pull_request' && effect.receipt);
+        const { label } = taskStatus(task, tasks, run);
+        return (
+          <li key={task.id}>
+            <a class="swarm-issue-link" href={`#${encodeURIComponent(anchorOf(task))}`}>
+              <strong>#{task.number}</strong> {label}
+              {draft ? ' · Draft PR' : saved.has(task.id) && task.state !== 'succeeded' ? ' · Saved' : ''}
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** What a task did outside the run, each with a place to see it where there is one. */
 export function EffectLines({ effects, repository }: { effects: Task['effects']; repository: string | null }) {
   return (
@@ -234,6 +258,7 @@ export function Tasks({
           </li>
         ))}
       </ul>
+      <IssueIndex tasks={tasks} run={run} events={events} />
       {overlapsOf(run).map((overlap) => (
         <p key={overlap}>{overlap}</p>
       ))}

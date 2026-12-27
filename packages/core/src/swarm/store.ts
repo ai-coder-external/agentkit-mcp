@@ -20,7 +20,14 @@ import {
   repositoryBudgetSql,
   type SpendLimits,
 } from './spend-limits.js';
-import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
+import {
+  artifactIdOf,
+  firstGrantExpiry,
+  retentionOf,
+  type SwarmTerms,
+  type TermsFile,
+  type TermsRetention,
+} from './terms.js';
 import { TRIGGER_CLIENT_PREFIX } from './triggers/policy.js';
 import { NEWLY_WAITS_SQL, toldSql, type WaitReason, waitingName } from './waits.js';
 
@@ -1203,7 +1210,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               input.digest,
               JSON.stringify(input.terms),
               now,
-              now + SWARM_LIMITS.approvalTtlMs,
+              Math.min(now + SWARM_LIMITS.approvalTtlMs, firstGrantExpiry(input.terms)),
               input.installationId,
               input.limitsVersion,
               owner,
@@ -1258,7 +1265,13 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
             .prepare(
               `UPDATE swarm_approvals SET state = ?, decided_by = ?, decided_at = ?, expires_at = ? WHERE ${open}`,
             )
-            .bind(decision.state, decision.by, now, now + SWARM_LIMITS.approvalTtlMs, ...params),
+            .bind(
+              decision.state,
+              decision.by,
+              now,
+              Math.min(now + SWARM_LIMITS.approvalTtlMs, firstGrantExpiry(approval.terms)),
+              ...params,
+            ),
         ],
         {
           // The evidence goes first: its condition is the state the change is about to leave.

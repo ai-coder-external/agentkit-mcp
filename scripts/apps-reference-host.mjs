@@ -104,7 +104,7 @@ const bundle = await build({
 });
 const HOST_SCRIPT = bundle.outputFiles[0].text;
 const HOST_PAGE = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>MCP Apps reference host check</title></head>
+<html lang="en"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>MCP Apps reference host check</title></head>
 <body><div id="slot"></div><script type="module" src="/host.js"></script></body></html>`;
 const hostServer = createServer((request, response) => {
   if (request.url === '/host') {

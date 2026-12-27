@@ -26,7 +26,7 @@ export type Connection =
   | 'loading'
   | 'connected'
   | 'reconnecting'
-  /** The run is over and every event was read. */
+  /** The run is over and every retained event was read. */
   | 'ended'
   /** Asking again cannot help: signed out, not allowed, or no such run. */
   | 'lost';
@@ -43,6 +43,8 @@ export interface RunFeed {
   retries: number;
   /** When the gateway last answered. */
   checkedAt: number | null;
+  /** Runtime events can expire before the authorized gateway summary and files do. */
+  historyExpired?: boolean;
 }
 
 export const EMPTY_FEED: RunFeed = {
@@ -55,20 +57,41 @@ export const EMPTY_FEED: RunFeed = {
   checkedAt: null,
 };
 
-/** Add a page. An event that is already here, or was superseded by the cursor, is dropped. */
+/** This feed requests unfiltered pages. Advance only through a contiguous sequence, even on the last page. */
 export function withPage(feed: RunFeed, page: SwarmEventsView, checkedAt: number): RunFeed {
   const events = [...feed.events];
   let { cursor } = feed;
+  let gap = false;
   for (const event of [...page.events].sort((a, b) => a.seq - b.seq)) {
     if (event.seq <= cursor) continue;
+    if (event.seq !== cursor + 1 || event.seq > page.lastSeq) {
+      gap = true;
+      break;
+    }
     events.push(event);
     cursor = event.seq;
+  }
+  // A page that promises more but delivers nothing new must also back off. Retrying from the
+  // last confirmed event lets the gateway supply the missing step without duplicating earlier ones.
+  if (gap || (cursor === feed.cursor && cursor < page.lastSeq) || (page.finished && cursor > page.lastSeq)) {
+    return withFailure(
+      { ...feed, cursor, events: cursor === feed.cursor ? feed.events : events },
+      {
+        ok: false,
+        kind: 'error',
+        status: null,
+        code: 'event_gap',
+        message: 'Some activity is missing. Trying again from the last confirmed step.',
+        receivedAt: checkedAt,
+      },
+    );
   }
   const over = page.finished && cursor >= page.lastSeq;
   return {
     ...feed,
     events: cursor === feed.cursor ? feed.events : events,
     cursor,
+    historyExpired: false,
     connection: over ? 'ended' : 'connected',
     failure: null,
     retries: 0,
@@ -78,26 +101,20 @@ export function withPage(feed: RunFeed, page: SwarmEventsView, checkedAt: number
 
 const FINAL_CODES = new Set(['expired', 'not_found']);
 
-/** What was read stays on the page; only the connection changes. */
+/** Keep previous reads only through a temporary failure, never after loss of access. */
 export function withFailure(feed: RunFeed, failure: Failure): RunFeed {
-  const final = failure.kind === 'signed_out' || failure.kind === 'denied' || failure.kind === 'missing';
+  const final =
+    failure.kind === 'signed_out' ||
+    failure.kind === 'denied' ||
+    failure.kind === 'missing' ||
+    FINAL_CODES.has(failure.code);
   return {
-    ...feed,
-    connection: final || FINAL_CODES.has(failure.code) ? 'lost' : 'reconnecting',
+    ...(final ? EMPTY_FEED : feed),
+    connection: final ? 'lost' : 'reconnecting',
     failure,
     retries: feed.retries + 1,
   };
 }
-
-/** The page of a run whose events were deleted: over, with nothing to read. */
-const deletedPage = (feed: RunFeed): SwarmEventsView => ({
-  runId: feed.run?.runId ?? '',
-  state: feed.run?.state ?? 'completed',
-  finished: true,
-  events: [],
-  nextAfter: feed.cursor,
-  lastSeq: feed.cursor,
-});
 
 const HOUR_MS = 3_600_000;
 
@@ -190,15 +207,36 @@ export function followRun(ports: FeedPorts): Follower {
   async function read(refreshRun: boolean): Promise<boolean> {
     const answer = await inTime((signal) => ports.events(feed.cursor, PAGE_SIZE, signal), ports.now);
     if (stopped) return false;
-    const deleted = !answer.ok && answer.code === 'content_deleted';
-    if (!answer.ok && !deleted) {
-      show(withFailure(feed, answer));
+    if (!answer.ok) {
+      if (answer.status !== 410 || (answer.code !== 'content_deleted' && answer.code !== 'expired')) {
+        show(withFailure(feed, answer));
+        return false;
+      }
+      // The runtime may no longer have events. Ask the gateway under the current session before
+      // showing anything retained. An expired history alone proves neither access nor completion.
+      const known = { ...EMPTY_FEED, retries: feed.retries };
+      const summary = await inTime(ports.run, ports.now);
+      if (stopped) return false;
+      if (!summary.ok) show(withFailure(known, summary));
+      else if (!summary.data.finished)
+        show(withFailure({ ...known, run: summary.data }, { ...answer, code: 'event_gap' }));
+      else
+        show({
+          ...EMPTY_FEED,
+          run: summary.data,
+          checkedAt: ports.now(),
+          connection: 'ended',
+          historyExpired: answer.code === 'expired',
+        });
       return false;
     }
-    // Deleted events leave the page too; the run itself still says what it cost and what is left of it.
-    const known = deleted ? { ...feed, events: [] } : feed;
-    const page = answer.ok ? answer.data : deletedPage(feed);
+    const known = feed;
+    const page = answer.data;
     const next = withPage(known, page, ports.now());
+    if (next.failure) {
+      show(next);
+      return false;
+    }
     const moved =
       next.connection === 'ended' ||
       next.cursor !== known.cursor ||
