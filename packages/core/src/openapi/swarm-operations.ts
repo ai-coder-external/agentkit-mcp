@@ -427,6 +427,17 @@ const SwarmLimits = z.object({
     )
     .optional()
     .describe('Only for the owner. Hard limits across apps, triggers and approvals for a GitHub repository.'),
+  projects: z
+    .array(
+      z.object({
+        projectRepositoryIds: z.array(count()),
+        perRunMicros: count().nullable(),
+        perDayMicros: count().nullable(),
+        perMonthMicros: count().nullable(),
+      }),
+    )
+    .optional()
+    .describe('Only for the owner. Shared limits across the listed repositories of each project.'),
   version: count().describe('Changes with every change of a limit; pass it back to set them'),
   settingsUrl: z
     .string()
@@ -899,7 +910,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     body: 'SwarmSetLimitsRequest',
     ok: { 200: 'SwarmLimitsLowered' },
     buckets: ['api_mutation'],
-    errors: errors('limits_changed'),
+    errors: errors('limits_changed', 'limit_reached'),
   },
   {
     ...agent(SCOPES.swarmRun),
@@ -907,7 +918,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/limits/lower',
     operationId: 'lowerSwarmLimits',
     summary: 'Set a limit that is new or smaller, at once; never raises or removes one',
-    description: `Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository limit. A smaller limit voids matching approvals and also applies to cap increases. ${OWNER_ALSO}`,
+    description: `Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository or project limit. A smaller limit voids matching approvals and also applies to cap increases. ${OWNER_ALSO}`,
     body: 'SwarmLowerLimitsRequest',
     ok: { 200: 'SwarmLimitsLowered' },
     buckets: ['tool_call', 'api_mutation'],

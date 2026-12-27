@@ -358,6 +358,7 @@ export interface LimitsInput {
   clientId?: string | undefined;
   /** The GitHub id, across apps. Only the owner may set this. */
   repositoryId?: number | undefined;
+  projectRepositoryIds?: number[] | undefined;
 }
 export interface LimitsView {
   /** The owner's limits; null is no limit. They apply to runs that start from now on. */
@@ -384,6 +385,7 @@ export interface LimitsView {
   /** Limits for single apps: all of them for the person, only its own for an app. */
   apps: ({ clientId: string } & SpendLimits)[];
   repositories?: ({ repositoryId: number } & SpendLimits)[];
+  projects?: ({ projectRepositoryIds: number[] } & SpendLimits)[];
   /** Changes with every change of a limit. */
   version: number;
   /** The page where the person raises or removes a limit; null when this gateway has none. */
@@ -400,6 +402,7 @@ export interface LimitsChoice {
   clientId?: string | undefined;
   /** The GitHub id, across apps. Only the owner may set this. */
   repositoryId?: number | undefined;
+  projectRepositoryIds?: number[] | undefined;
   version: number;
 }
 export interface LimitsLoweredView extends LimitsView {
@@ -856,8 +859,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const repositoryRefusal = (amount: number) =>
     fail(
       'limit_reached',
-      `This run exceeds the repository limit. At most ${usd(amount)} is available`,
-      'Ask for a smaller amount or have the owner change the repository limits on the account page. A run approval cannot lift them.',
+      `This run exceeds a repository or project limit. At most ${usd(amount)} is available`,
+      'Ask for a smaller amount or have the owner change the limits on the account page. A run approval cannot lift them.',
     );
 
   /** The repository ceiling also applies to approvals and triggers. Only unnamed caps shrink to fit. */
@@ -1035,27 +1038,52 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       monthEndsAt: monthOf(at).to,
       ...(clientId ? { clientId } : {}),
       apps: await store.clientLimits(owner, clientId),
-      ...(decides ? { repositories: await store.repositoryLimits(owner) } : {}),
+      ...(decides
+        ? { repositories: await store.repositoryLimits(owner), projects: await store.projectLimits(owner) }
+        : {}),
       version: allowance.owner.version,
       settingsUrl,
       simulated: true,
     };
   }
 
-  /** The limits a change starts from: the owner's, or those of one app. The version is always the owner's. */
-  async function limitsFrom(owner: string, { clientId, repositoryId }: LimitsInput): Promise<OwnerLimits> {
+  // Use the same stable key for reads, writes and audit. Do not mutate the caller's array.
+  function byScope<T extends LimitsInput>(input: T): T {
+    return input.projectRepositoryIds
+      ? { ...input, projectRepositoryIds: [...input.projectRepositoryIds].sort((a, b) => a - b) }
+      : input;
+  }
+
+  /** The version is always the owner's, even for a narrower scope. */
+  async function limitsFrom(
+    owner: string,
+    { clientId, repositoryId, projectRepositoryIds }: LimitsInput,
+  ): Promise<OwnerLimits> {
     const { owner: own } = await store.allowance(owner, now(), operator);
-    if (!clientId && repositoryId === undefined) return own;
-    const [app] =
-      repositoryId === undefined
+    if (!clientId && repositoryId === undefined && !projectRepositoryIds) return own;
+    const [app] = projectRepositoryIds
+      ? await store.projectLimits(owner, projectRepositoryIds)
+      : repositoryId === undefined
         ? await store.clientLimits(owner, clientId)
         : await store.repositoryLimits(owner, repositoryId);
     const { perRunMicros, perDayMicros, perMonthMicros } = app ?? NO_SPEND_LIMITS;
     return { perRunMicros, perDayMicros, perMonthMicros, version: own.version };
   }
 
+  async function projectListFull(owner: string, members: number[] | undefined, from: SpendLimits) {
+    return (
+      members &&
+      !changesAny(from, NO_SPEND_LIMITS, differs) &&
+      (await store.projectLimits(owner)).length >= SWARM_LIMITS.limitedProjectsMax
+    );
+  }
+
   /** What the audit keeps of a change. The month and the app are named where they play a part. */
-  const limitsDetail = (from: SpendLimits, to: SpendLimits, { clientId, repositoryId }: LimitsInput) => ({
+  const limitsDetail = (
+    from: SpendLimits,
+    to: SpendLimits,
+    { clientId, repositoryId, projectRepositoryIds }: LimitsInput,
+  ) => ({
     fromPerRunMicros: from.perRunMicros,
     fromPerDayMicros: from.perDayMicros,
     perRunMicros: to.perRunMicros,
@@ -1065,6 +1093,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       : { fromPerMonthMicros: from.perMonthMicros, perMonthMicros: to.perMonthMicros }),
     ...(clientId ? { clientId } : {}),
     ...(repositoryId !== undefined ? { repositoryId } : {}),
+    ...(projectRepositoryIds ? { projectRepositoryIds: projectRepositoryIds.join(',') } : {}),
   });
 
   const controlsOf = async (owner: string): Promise<ControlsView> => ({
@@ -1829,12 +1858,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.lower', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
-      const { clientId, repositoryId } = input;
-      if (repositoryId !== undefined && (!viewer.decides || clientId !== undefined)) {
+      const scoped = byScope(input);
+      const { clientId, repositoryId, projectRepositoryIds } = scoped;
+      if (
+        (repositoryId !== undefined || projectRepositoryIds) &&
+        (!viewer.decides || clientId !== undefined || (repositoryId !== undefined && projectRepositoryIds))
+      ) {
         return refused(
           principal,
           'limits.lower',
-          fail('principal_not_allowed', 'Only the owner can set a limit for a repository alone'),
+          fail('principal_not_allowed', 'Only the owner can set a repository or project limit separately'),
         );
       }
       if (clientId && !viewer.decides && clientId !== viewer.filter.client?.clientId) {
@@ -1845,7 +1878,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         );
       }
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
-        const from = await limitsFrom(owner, input);
+        const from = await limitsFrom(owner, scoped);
         const {
           perRunMicros = from.perRunMicros,
           perDayMicros = from.perDayMicros,
@@ -1863,16 +1896,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             ),
           );
         }
+        if (changesAny(from, to, differs) && (await projectListFull(owner, projectRepositoryIds, from)))
+          return fail('limit_reached', 'Remove an existing project limit before adding another');
         const done =
           !changesAny(from, to, differs) ||
           (await store.setLimits(
             owner,
-            { ...to, clientId, repositoryId, version: from.version, keepsApprovals: false },
+            { ...to, clientId, repositoryId, projectRepositoryIds, version: from.version, keepsApprovals: false },
             now(),
             committed(principal, {
               action: 'swarm.limits.lower',
               outcome: 'success',
-              detail: limitsDetail(from, to, input),
+              detail: limitsDetail(from, to, scoped),
             }),
           ));
         if (done) return ok({ ...(await limitsOf(viewer)), ...workingUnder(await store.working(owner), viewer) });
@@ -1891,23 +1926,26 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.set', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
-      const { perRunMicros, perDayMicros, version, clientId, repositoryId } = input;
-      if (repositoryId !== undefined && clientId !== undefined)
-        return fail('invalid_request', 'Choose an app or a repository');
-      const from = await limitsFrom(owner, input);
+      const scoped = byScope(input);
+      const { perRunMicros, perDayMicros, version, clientId, repositoryId, projectRepositoryIds } = scoped;
+      if ([clientId, repositoryId, projectRepositoryIds].filter((v) => v !== undefined).length > 1)
+        return fail('invalid_request', 'Choose one app, repository or project');
+      const from = await limitsFrom(owner, scoped);
       const { perMonthMicros = from.perMonthMicros } = input;
       const to = { perRunMicros, perDayMicros, perMonthMicros };
       if (changesAny(from, to, differs)) {
+        if (await projectListFull(owner, projectRepositoryIds, from))
+          return fail('limit_reached', 'Remove an existing project limit before adding another');
         // Something got smaller when going back would allow more.
         const lowers = changesAny(to, from, loosens);
         const done = await store.setLimits(
           owner,
-          { ...to, clientId, repositoryId, version, keepsApprovals: !lowers },
+          { ...to, clientId, repositoryId, projectRepositoryIds, version, keepsApprovals: !lowers },
           now(),
           committed(principal, {
             action: 'swarm.limits.set',
             outcome: 'success',
-            detail: limitsDetail(from, to, input),
+            detail: limitsDetail(from, to, scoped),
           }),
         );
         if (!done) return fail('limits_changed', 'The limits were changed since they were read. Nothing changed');

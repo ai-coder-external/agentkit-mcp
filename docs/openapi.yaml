@@ -28533,7 +28533,19 @@ paths:
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
-          "$ref": "#/components/responses/RateLimited"
+          description: "Too many requests: `limit_reached`, `rate_limited`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - rate_limited
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
@@ -28552,7 +28564,7 @@ paths:
       tags:
         - swarm
       summary: "Set a limit that is new or smaller, at once; never raises or removes one"
-      description: "Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository limit. A smaller limit voids matching approvals and also applies to cap increases. A person's `swarm:manage` token from the console works too, for every run of that person."
+      description: "Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository or project limit. A smaller limit voids matching approvals and also applies to cap increases. A person's `swarm:manage` token from the console works too, for every run of that person."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -31945,6 +31957,38 @@ components:
               - perDayMicros
               - perMonthMicros
             additionalProperties: false
+        projects:
+          description: "Only for the owner. Shared limits across the listed repositories of each project."
+          type: array
+          items:
+            type: object
+            properties:
+              projectRepositoryIds:
+                type: array
+                items:
+                  type: integer
+                  minimum: 0
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - projectRepositoryIds
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
         version:
           type: integer
           minimum: 0
@@ -32089,6 +32133,38 @@ components:
                   - type: "null"
             required:
               - repositoryId
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
+        projects:
+          description: "Only for the owner. Shared limits across the listed repositories of each project."
+          type: array
+          items:
+            type: object
+            properties:
+              projectRepositoryIds:
+                type: array
+                items:
+                  type: integer
+                  minimum: 0
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - projectRepositoryIds
               - perRunMicros
               - perDayMicros
               - perMonthMicros
@@ -51048,6 +51124,14 @@ components:
           description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
           type: integer
           exclusiveMinimum: 0
+        projectRepositoryIds:
+          description: "Shared project ceiling across these distinct GitHub repository IDs. Choose only one scope."
+          minItems: 2
+          maxItems: 20
+          type: array
+          items:
+            type: integer
+            exclusiveMinimum: 0
         perRunMicros:
           description: "What each run may cost at most, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is."
           anyOf:
@@ -51103,6 +51187,14 @@ components:
           description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
           type: integer
           exclusiveMinimum: 0
+        projectRepositoryIds:
+          description: "Shared project ceiling across these distinct GitHub repository IDs. Choose only one scope."
+          minItems: 2
+          maxItems: 20
+          type: array
+          items:
+            type: integer
+            exclusiveMinimum: 0
         clientId:
           description: "Set these as the limits for the runs of this app alone"
           type: string

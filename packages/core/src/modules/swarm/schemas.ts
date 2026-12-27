@@ -164,8 +164,18 @@ const repositoryLimitId = z
   .positive()
   .optional()
   .describe('GitHub repository ID. Only the owner can set these limits. Do not combine with clientId.');
-const scope = (input: { clientId?: string | undefined; repositoryId?: number | undefined }) =>
-  input.clientId === undefined || input.repositoryId === undefined;
+const projectIds = z
+  .array(z.number().int().positive())
+  .min(2)
+  .max(SWARM_LIMITS.repositoriesPerProjectMax)
+  .refine((ids) => new Set(ids).size === ids.length)
+  .optional()
+  .describe('Shared project ceiling across these distinct GitHub repository IDs. Choose only one scope.');
+const scope = (input: {
+  clientId?: string | undefined;
+  repositoryId?: number | undefined;
+  projectRepositoryIds?: number[] | undefined;
+}) => [input.clientId, input.repositoryId, input.projectRepositoryIds].filter((v) => v !== undefined).length <= 1;
 const limitAmount = z
   .number()
   .int()
@@ -178,6 +188,7 @@ const limit = (what: string) =>
 export const LowerLimitsBody = z
   .object({
     repositoryId: repositoryLimitId,
+    projectRepositoryIds: projectIds,
     perRunMicros: limit('What each run may cost at most'),
     perDayMicros: limit('What the runs started on one UTC day may cost together'),
     perMonthMicros: limit('What the runs started in one UTC month may cost together'),
@@ -206,6 +217,7 @@ export const SetLimitsBody = z
         'What the runs started in one UTC month may cost together, in micro-dollars; null is no limit. Left out, it stays',
       ),
     repositoryId: repositoryLimitId,
+    projectRepositoryIds: projectIds,
     clientId: ClientId.optional().describe('Set these as the limits for the runs of this app alone'),
     version: z.number().int().min(0).describe('`version` of the limits the person saw'),
   })
