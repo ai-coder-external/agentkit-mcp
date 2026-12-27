@@ -201,6 +201,10 @@ of the caller's own connected servers that only read, for example "check the ope
 - [Private runs](../apps/swarm-runtime/README.md#private-runs) take no native workspace snapshots.
   Recovery uses the last temporary patch. Completed results have the agreed export window and
   cancelled runs keep no results. No private model has been approved yet.
+- The [internal operator stop](adr/0059-swarm-starts-within-limits.md#operator-stop-for-one-owner)
+  has no production caller yet. Its receipts have no automatic expiry so a retry cannot restore
+  an old stop. They contain only owner, operator and request IDs, version, reason code and timestamps.
+  Security audit entries follow the gateway's usual retention. Neither record stores the proof.
 - No setting promises zero retention. Database backups, the model and search providers, visited sites and
   GitHub keep what their terms allow, and draft pull requests and branches stay on GitHub
   ([threat model, B26](threat-model.md#b26-agent-to-swarm-and-gateway-to-the-swarm-runtime)).
@@ -223,6 +227,10 @@ Roll back in the reverse of the deployment order, and the runtime and sandbox on
 price version have ended. Each Worker has its own limits:
 [runtime](../apps/swarm-runtime/README.md#operate-it) (a change of stored data cannot be rolled back),
 [sandbox](../apps/swarm-sandbox/README.md#roll-back), [GitHub](../apps/swarm-github/README.md#roll-back).
+
+Gateways before migration 0087 ignore operator stops. If any are active, block new Swarm starts
+for those owners separately before rolling back and keep them blocked until enforcement returns.
+Preserve the receipts and security audit records.
 
 ## When to stop or review the price
 

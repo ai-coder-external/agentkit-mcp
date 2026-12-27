@@ -128,8 +128,8 @@ import { TRIGGER_CLIENT_PREFIX } from './triggers/policy.js';
 import { purgeTriggerRecords } from './triggers/store.js';
 import { actsAsAgent } from './viewer.js';
 
-/** The owner used the stop of Swarm or the stop of every agent (ADR 0061). */
-const OWNER_STOPPED = 'The owner stopped these agents';
+/** Swarm and gateway stops by the owner, and the separate operator stop. */
+const EMERGENCY_STOP = 'An emergency stop is in effect for this account';
 
 export type PreviewAction = 'open' | 'keep' | 'close';
 /** Only `open` answers with an address: a secret that works once, for a minute. */
@@ -1029,7 +1029,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   /** Why nothing starts for this caller at all, whatever it asks for. */
   async function stoppedFor(owner: string, clientId: string): Promise<Denied | null> {
-    if (await store.mayNotStart(owner)) return fail('emergency_stopped', OWNER_STOPPED);
+    if (await store.mayNotStart(owner)) return fail('emergency_stopped', EMERGENCY_STOP);
     return (await store.isClientStopped(owner, clientId))
       ? fail('app_stopped', 'The person stopped this app from starting work')
       : null;
@@ -1679,6 +1679,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return ok(shown(ending ? await current(ending) : run, viewer));
       }
       if (run.phase === 'starting') return fail('state_conflict', 'The run has not started yet');
+      if (run.ending) return fail('state_conflict', 'The run is ending');
       if (input.action === 'resume' && run.ownerPaused && !viewer.decides) {
         return fail('owner_paused', 'The owner paused this run');
       }
@@ -1708,6 +1709,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         command = { kind: input.action, commandId };
       }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
+      if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
@@ -1790,6 +1792,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         const raised = await billing.raise({ runId, capMicros: input.capMicros, within });
         if (!raised.ok) return failWith(raised.error);
       }
+      if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
       if (input.action === 'raise_cap') await store.setCap(run, input.capMicros);
@@ -1824,7 +1827,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       if (approval.state === 'pending' && now() < approval.expiresAt) {
         if (decision === 'approved' && (await store.mayNotStart(viewer.owner))) {
-          return fail('emergency_stopped', OWNER_STOPPED);
+          return fail('emergency_stopped', EMERGENCY_STOP);
         }
         await store.decideApproval(
           approval,
@@ -2088,11 +2091,17 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in viewer || !principal) {
         return refused(principal, 'emergency_stop.lift', 'ok' in viewer ? viewer : notFound());
       }
-      await store.liftStop(
+      const lifted = await store.liftStop(
         viewer.owner,
         now(),
         committed(principal, { action: 'swarm.emergency_stop.lift', outcome: 'success' }),
       );
+      if (!lifted)
+        return refused(
+          principal,
+          'emergency_stop.lift',
+          fail('emergency_stopped', 'An operator stop is still in effect'),
+        );
       return ok(await controlsOf(viewer.owner));
     },
 

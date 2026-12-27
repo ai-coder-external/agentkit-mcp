@@ -52,6 +52,31 @@ untrusted content could start paid work that nobody looked at first.
     same rules: the owner's and the operator's limits, and otherwise the largest limit a person can set. No other
     fixed ceiling applies.
 
+## Operator stop for one owner
+
+For [#258](https://github.com/bestagentkits/agentkit-mcp/issues/258), the
+[internal service](../../packages/core/src/swarm/operator-stop.ts) requires a trusted backend
+to authenticate a human operator and authorize the exact action, owner ID, reason code, request
+ID, expected version and expiration. It has no production verifier or caller. No existing
+principal, client, scope or allowlist grants this authority.
+
+Migration `0087` adds a receipt for every accepted stop and release. Each owner starts at version
+zero. The next unique version records the transition. A repeated request ID with matching
+operator and command returns the original receipt, even after a later transition. The stop,
+revocation of unfinished runs and approvals, and security audit entry commit together. A retry
+after a crash can notify the runtime again about runs already marked to end. The scheduled
+reconciler also retries. A call already sent to a provider may finish.
+
+Swarm checks the latest receipt in the statements that admit runs and approvals. The owner cannot
+lift an operator stop. An operator release keeps any owner, gateway and client stops in force
+and leaves revoked approvals and runs revoked.
+
+A run marked to end cannot increase its hold. The gateway checks the run again before sending
+a new command or submitting it after file transfer. If an earlier submission has no reply, a
+stop sends revocation and checks status without submitting the run again. With no record at
+the runtime the gateway keeps trying until the start deadline because an earlier submit may
+still arrive. Unconfirmed costs then follow the existing reconciliation and expiry rules.
+
 ## Month and app limits
 
 An owner can also limit a UTC month, and set limits for a run, a day and a month for the runs of one

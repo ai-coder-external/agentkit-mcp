@@ -1,6 +1,21 @@
-import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import {
+  type AssignmentView,
+  type PurgeEvidence,
+  type RunRequest,
+  type RunSnapshot,
+  type RunState,
+  type SwarmError,
+  TERMINAL_RUN_STATES,
+} from '@agentkit-mcp/swarm';
 import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
-import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
+import {
+  batchChanges,
+  batchRows,
+  type ChangeCommit,
+  type SqlDatabase,
+  type SqlStatement,
+  type SqlValue,
+} from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { REVIEW_GRANT } from './github-access.js';
 import { accessUnchanged } from './github-installation.js';
@@ -263,16 +278,26 @@ const STUCK_STATES: Partial<Record<RunState | AssignmentView['state'], WaitReaso
   waiting_budget: 'budget',
 };
 const WORKING = `phase IN ('starting', 'running')`;
-/** The owner stopped Swarm, or every agent of theirs (ADR 0061). */
+const operatorStop = (owner: string) =>
+  `(SELECT stopped_at FROM swarm_operator_stops WHERE owner = ${owner} ORDER BY version DESC LIMIT 1)`;
+/** An operator stop is independent of both the owner's Swarm and gateway stops (ADR 0061). */
 const notStopped = (owner: string) =>
   `NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ${owner} AND stopped_at IS NOT NULL)
-     AND NOT EXISTS (SELECT 1 FROM owner_stops WHERE owner = ${owner})`;
+     AND NOT EXISTS (SELECT 1 FROM owner_stops WHERE owner = ${owner})
+     AND ${operatorStop(owner)} IS NULL`;
 /** Whether an owner lets a client start or ask for anything, given as SQL expressions. */
 const allowed = (owner: string, client: string) =>
   `${notStopped(owner)}
    AND NOT EXISTS (SELECT 1 FROM swarm_stopped_clients WHERE owner = ${owner} AND client_id = ${client})
    AND NOT EXISTS (SELECT 1 FROM swarm_triggers WHERE owner = ${owner} AND client_id = ${client}
      AND state <> 'active')`;
+
+// The same live run must authorize both reservation and dispatch. Releasing a stop never clears
+// ending on an already revoked run, even if the runtime has not been notified yet.
+const CALLABLE = `owner = ?1 AND id = ?2 AND ${WORKING} AND submitted_at IS NOT NULL
+  AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
+  AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
+  AND connected_tools IS NOT NULL AND ${allowed('?1', 'swarm_runs.client_id')}`;
 
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
 const limitsVersion = (owner: string) =>
@@ -386,14 +411,20 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return row ? toRun(row) : null;
     },
 
-    /** Count one tool call of a run. False when the run has none left. */
-    async countToolCall(owner: string, id: string, most: number): Promise<boolean> {
+    /** Reserve a call only if both the run and the owner's controls still allow it. */
+    async countToolCall(owner: string, id: string, most: number, now: number): Promise<boolean> {
       const row = await db
         .prepare(
-          'UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE owner = ? AND id = ? AND tool_calls < ? RETURNING tool_calls',
+          `UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE ${CALLABLE} AND tool_calls < ?4 RETURNING tool_calls`,
         )
-        .bind(owner, id, most)
+        .bind(owner, id, now, most)
         .first();
+      return row !== null;
+    },
+
+    /** A reserved call can be the last one. Do not require room for another. */
+    async mayDispatchTool(owner: string, id: string, now: number): Promise<boolean> {
+      const row = await db.prepare(`SELECT 1 FROM swarm_runs WHERE ${CALLABLE}`).bind(owner, id, now).first();
       return row !== null;
     },
 
@@ -763,6 +794,17 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return result.meta.changes > 0;
     },
 
+    /** Last check before sending a new command, including a replay after the hold was extended. */
+    async mayCommand(run: StoredRun): Promise<boolean> {
+      const row = await db
+        .prepare(
+          "SELECT 1 AS commandable FROM swarm_runs WHERE owner = ? AND id = ? AND phase = 'running' AND ending IS NULL",
+        )
+        .bind(run.owner, run.id)
+        .first();
+      return row !== null;
+    },
+
     async setCap(run: StoredRun, capMicros: number): Promise<void> {
       await db
         .prepare(`UPDATE swarm_runs SET cap_micros = ?1 WHERE owner = ?2 AND id = ?3 AND cap_micros < ?1`)
@@ -772,7 +814,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     async setOwnerPaused(run: StoredRun, paused: boolean): Promise<void> {
       await db
-        .prepare('UPDATE swarm_runs SET owner_paused = ? WHERE owner = ? AND id = ?')
+        .prepare('UPDATE swarm_runs SET owner_paused = ? WHERE owner = ? AND id = ? AND ending IS NULL')
         .bind(paused ? 1 : 0, run.owner, run.id)
         .run();
     },
@@ -829,13 +871,24 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       await commit(statements);
     },
 
-    async liftStop(owner: string, now: number, commit: ChangeCommit): Promise<void> {
-      await commit([
-        db.prepare('UPDATE swarm_controls SET stopped_at = NULL, updated_at = ? WHERE owner = ?').bind(now, owner),
-      ]);
+    async liftStop(owner: string, now: number, commit: ChangeCommit): Promise<boolean> {
+      // An owner cannot release an operator stop. Nor should a refused attempt release an owner
+      // stop that must still hold when the operator later gives permission.
+      const permitted = `${operatorStop('?1')} IS NULL`;
+      const applied = (rows: readonly unknown[]) => batchRows<{ allowed: number }>(rows[0])[0]?.allowed === 1;
+      const results = await commit(
+        [
+          db.prepare(`SELECT ${permitted} AS allowed`).bind(owner),
+          db
+            .prepare(`UPDATE swarm_controls SET stopped_at = NULL, updated_at = ?2 WHERE owner = ?1 AND ${permitted}`)
+            .bind(owner, now),
+        ],
+        { guard: { sql: `${operatorStop('?')} IS NULL`, params: [owner] }, applied },
+      );
+      return applied(results);
     },
 
-    /** Whether nothing new may start: the owner stopped Swarm, or every agent of theirs. */
+    /** Whether an owner or operator stop blocks new runs. */
     async mayNotStart(owner: string): Promise<boolean> {
       const row = await db
         .prepare(`SELECT 1 AS open WHERE ${notStopped('?1')}`)
@@ -873,7 +926,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     async stoppedAt(owner: string): Promise<number | null> {
       const row = await db
-        .prepare('SELECT stopped_at FROM swarm_controls WHERE owner = ?')
+        .prepare(
+          `SELECT COALESCE((SELECT stopped_at FROM swarm_controls WHERE owner = ?1), ${operatorStop('?1')}) AS stopped_at`,
+        )
         .bind(owner)
         .first<{ stopped_at: number | null }>();
       return row?.stopped_at ?? null;
@@ -1228,6 +1283,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               clientId,
               SWARM_LIMITS.openApprovalsPerClient * SWARM_LIMITS.supersededApprovalsFactor,
               // notStopped, then the stopped client and the trigger rule of this owner and client.
+              owner,
               owner,
               owner,
               owner,

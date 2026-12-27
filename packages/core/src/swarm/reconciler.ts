@@ -209,8 +209,12 @@ export function createReconciler(deps: ReconcilerDeps) {
         if (!(await store.markSubmitted(run, now()))) return reconcile(run);
       }
     }
-    // Before the run itself, so that an agent never starts without its files.
+    // A submission marker also covers a lost reply. Follow a stop directly, even if we never
+    // saw the first submission succeed. Retrying submit could start work after revocation.
+    if (run.ending) return run;
     const unsent = await deps.sendFiles(run);
+    run = await reload(run);
+    if (run.phase !== 'starting' || run.ending) return run;
     const answer = unsent ? { ok: false as const, error: unsent } : await runtime.submit(run.request);
     if (answer.ok) return observed(run, answer.run);
     if (answer.error.retryable) return unanswered(run, answer.error);
@@ -324,6 +328,10 @@ export function createReconciler(deps: ReconcilerDeps) {
     const answer = await runtime.inspect(ownerOf(run), run.id);
     if (answer.ok) return observed(run, answer.run);
     if (!isGone(answer.error)) return unanswered(run, answer.error);
+    // A submit already in flight can still arrive after this inspection. Keep trying to
+    // revoke it rather than marking an unconfirmed run finished while it can still start.
+    if (run.phase === 'starting' && run.ending && answer.error.code === 'not_found' && now() < run.deadlineAt)
+      return unanswered(run, swarmError('runtime_unavailable', 'Waiting for confirmation that the run stopped'));
     return outcomeOf(run) ?? lost(run, answer.error);
   }
 
@@ -335,7 +343,8 @@ export function createReconciler(deps: ReconcilerDeps) {
     if (run.phase === 'starting') {
       const next = await start(run);
       // Cancelled or revoked while it was being submitted: end it now, not at the next check.
-      return next.phase === 'running' && next.ending ? follow(next) : next;
+      const submitted = next.phase === 'running' || (next.phase === 'starting' && next.submittedAt !== null);
+      return submitted && next.ending ? follow(next) : next;
     }
     if (run.phase === 'reconciling' && now() >= run.expiresAt) {
       // Nobody can clear it up any more: the ledger keeps the amount as unknown.

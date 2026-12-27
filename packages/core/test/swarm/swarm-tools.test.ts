@@ -7,6 +7,7 @@ import { contextLoader } from '../../src/modules/gateway/context.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { connectedTools } from '../../src/swarm/connected-tools.js';
+import { createOperatorStopService } from '../../src/swarm/operator-stop.js';
 import { TriggerInput } from '../../src/swarm/triggers/service.js';
 import { fsFixture, type StorageFixture } from '../artifacts/artifact-fixtures.js';
 import {
@@ -21,7 +22,7 @@ import {
 import { ISSUER, RESOURCE } from '../helpers.js';
 import { CANARY, canaryForms, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { API_KEY } from '../upstream/fake-upstream.js';
-import { APPROVED_PRESET, CONSOLE, SWARM_ON } from './swarm-harness.js';
+import { APPROVED_PRESET, CONSOLE, interrupting, SWARM_ON } from './swarm-harness.js';
 
 const ON = { ...SWARM_ON, SWARM_TOOLS_ENABLED: 'true' };
 const ECHO = { connection: 'upstream', tool: 'echo' };
@@ -207,6 +208,34 @@ async function setupRestRead(sealLagMs = 0) {
     expect(policy.status).toBe(200);
   };
   return { h, rest, base, activeId: active.id as string, work, preview, setMode };
+}
+
+const readsCredential = (sql: string) => sql.includes('FROM upstream_credentials c');
+
+// Leave delivery to the runtime pending so the gateway must enforce the committed stop itself.
+async function operatorStop(h: Awaited<ReturnType<typeof setup>>, release = false) {
+  const apply = createOperatorStopService({
+    db: h.db,
+    swarm: { endStopped: async () => {} },
+    now: Date.now,
+    verify: async (proof) => proof,
+  });
+  const stop = {
+    kind: 'swarm_operator',
+    operatorId: crypto.randomUUID(),
+    requestId: crypto.randomUUID(),
+    owner: 'user-1',
+    expiresAt: Date.now() + 60_000,
+    version: 0,
+    action: 'stop',
+    reason: 'incident',
+  };
+  expect(await apply(stop)).toMatchObject({ ok: true, version: 1 });
+  if (release) {
+    expect(
+      await apply({ ...stop, requestId: crypto.randomUUID(), version: 1, action: 'release', reason: 'reviewed' }),
+    ).toMatchObject({ ok: true, version: 2 });
+  }
 }
 
 describe('connected tools of a run', () => {
@@ -410,7 +439,8 @@ describe('connected tools of a run', () => {
     const runId = await h.running([{ connection: 'upstream', tool: 'big' }]);
     const long = await h.call(runId, 'upstream_big', { bytes: 60_000 });
     expect(long.text.length).toBeLessThanOrEqual(50_000 + 100);
-    await h.db.prepare('UPDATE swarm_runs SET tool_calls = 100').run();
+    await h.db.prepare('UPDATE swarm_runs SET tool_calls = 99').run();
+    expect(await h.call(runId, 'upstream_big', { bytes: 100 })).toMatchObject({ isError: false });
     expect(await h.call(runId, 'upstream_big')).toMatchObject({ isError: true });
   });
 
@@ -435,6 +465,80 @@ describe('connected tools of a run', () => {
     expect((await h.call(runId, 'upstream_echo')).isError).toBe(true);
     expect(h.sent).toEqual([]);
     expect(await h.count('SELECT COUNT(*) AS n FROM approvals')).toBe(0);
+  });
+
+  it.each([
+    { when: 'before reservation', reserved: false, release: false, credentialRead: false },
+    { when: 'before reservation with immediate release', reserved: false, release: true, credentialRead: false },
+    { when: 'after reservation', reserved: true, release: false, credentialRead: false },
+    { when: 'during credential lookup', reserved: true, release: false, credentialRead: true },
+  ])('does not send an approved REST read when a stop commits $when', async ({ reserved, release, credentialRead }) => {
+    const { h, rest, preview } = await setupRestRead();
+    const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
+    const runId = await h.running([{ connection, tool, grantRef }]);
+    const credential = interrupting(h.db, readsCredential, async () => {
+      if (credentialRead) await operatorStop(h);
+    });
+    const interrupted = interrupting(
+      credential.db,
+      (sql) =>
+        !credentialRead &&
+        sql.includes(reserved ? 'INSERT INTO rate_limit_counters' : 'UPDATE swarm_runs SET tool_calls'),
+      () => operatorStop(h, release),
+    );
+    const result = await h.module.callTool(
+      { ...h.services, db: interrupted.db },
+      { runId, assignmentId: 'main', callId: 'call-1', alias: 'billing_read', arguments: {} },
+    );
+    expect(interrupted.state.fired).toBe(!credentialRead);
+    expect(credential.state.fired).toBe(credentialRead);
+    expect(rest.count()).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(await h.count('SELECT tool_calls AS n FROM swarm_runs')).toBe(reserved ? 1 : 0);
+    expect(await auditRows(h, reserved ? 'gateway.tool.invoke' : 'swarm.tool.call')).toMatchObject([
+      { outcome: 'denied', detail: { runId, reason: 'run_stopped' } },
+    ]);
+  });
+
+  it('skips MCP credential lookup when a stop commits after reservation', async () => {
+    const h = await setup();
+    const runId = await h.running();
+    const credential = interrupting(h.db, readsCredential, async () => {});
+    const stopped = interrupting(
+      credential.db,
+      (sql) => sql.includes('INSERT INTO rate_limit_counters'),
+      () => operatorStop(h),
+    );
+    const result = await h.module.callTool(
+      { ...h.services, db: stopped.db },
+      { runId, assignmentId: 'main', callId: 'call-1', alias: 'upstream_echo', arguments: {} },
+    );
+    expect(stopped.state.fired).toBe(true);
+    expect(credential.state.fired).toBe(false);
+    expect(result.isError).toBe(true);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('does not send tools/call when a stop commits during the MCP handshake', async () => {
+    let stop: (() => Promise<void>) | undefined;
+    const h = await setup({}, true, undefined, {
+      intercept: async (request) => {
+        if (stop && request.method === 'POST' && (await request.json()).method === 'initialize') {
+          await stop();
+          stop = undefined;
+        }
+        return undefined;
+      },
+    });
+    const runId = await h.running();
+    stop = () => operatorStop(h);
+    const result = await h.call(runId, 'upstream_echo');
+    expect(stop).toBeUndefined();
+    expect(h.sent).toEqual([]);
+    expect(result.isError).toBe(true);
+    expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([
+      { outcome: 'denied', detail: { runId, reason: 'run_stopped' } },
+    ]);
   });
 
   it('stops at once with the owner stop, a disabled connection, a revoked client or an ended run', async () => {

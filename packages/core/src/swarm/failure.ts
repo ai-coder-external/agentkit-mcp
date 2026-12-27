@@ -19,7 +19,8 @@ const GATEWAY_FAILURES = {
   already_decided: { status: 409, remediation: 'Nothing to do: this request already has another decision.' },
   emergency_stopped: {
     status: 409,
-    remediation: 'Do not retry. Only the owner can allow new runs again, in the gateway console.',
+    remediation:
+      'Do not retry. The owner can lift their own stop in the gateway console. An operator must release an operator stop.',
   },
   run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
   app_stopped: {

@@ -2853,6 +2853,24 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0087_swarm_operator_stops',
+    // Each accepted command leaves a receipt independent of audit retention. The latest version
+    // is also the operator's stop, separate from either of the owner's emergency stops.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_operator_stops (
+        owner TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operator_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        stopped_at INTEGER,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, version),
+        UNIQUE (owner, request_id)
+      )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

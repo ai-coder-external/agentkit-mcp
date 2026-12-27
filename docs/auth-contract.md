@@ -979,8 +979,10 @@ is no tool, route or advertised scope.
   the flag off again, it answers `409 coding_unavailable`. A run opens at most one draft pull request for each issue it names, up to ten, with
   the finished change: the person's push permission is asked again right before the branch and before the draft, and a run
   that was stopped, or whose authority ended, opens none. A base branch git would not accept as a name is refused before any request.
-- **Stopping** is never rate limited. An emergency stop cancels every run, voids open approvals and
-  refuses new starts until the owner lifts it.
+- **Stopping** is never rate limited. The owner's emergency stop cancels every run, voids open
+  approvals and refuses new starts until the owner lifts it. A separate
+  [operator stop](adr/0059-swarm-starts-within-limits.md#operator-stop-for-one-owner) also prevents
+  the owner from lifting their Swarm stop while it is in effect. It has no HTTP or MCP entry point.
 - **Files** follow the artifact rules: reading one needs `mcp:discover` and the client and grant that
   own the run, or the owner's `mcp:manage`. The owner's console reads a file of a run with
   `GET /swarm/runs/{runId}/files/{artifactId}`, which takes what the other owner routes take

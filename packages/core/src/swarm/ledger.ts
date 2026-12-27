@@ -28,6 +28,9 @@ interface LedgerRow {
 
 /** How often a write that lost a race against another writer of the same run is tried again. */
 const WRITE_TRIES = 5;
+/** A standalone simulated hold can exist without a run. Once bound to a run, only active work may grow it. */
+const CLOSED_RUN = `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2
+  AND (ending IS NOT NULL OR phase <> 'running'))`;
 /** Unlike a cap, a reported cost has no ceiling: it adds up what providers charged. */
 const isAmount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
@@ -152,7 +155,8 @@ export class SimulatedLedger implements RunBilling {
            WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3
              ${
                within
-                 ? `AND NOT EXISTS (SELECT 1 FROM swarm_runs
+                 ? `AND NOT ${CLOSED_RUN}
+             AND NOT EXISTS (SELECT 1 FROM swarm_runs
                WHERE owner = ?1 AND id = ?2 AND client_id GLOB '${TRIGGER_CLIENT_PREFIX}*')
              AND ${operatorRoomSql({ ...period, cap: '?9', perOwner: '?10', perDay: '?11' })}
              AND ${repositoryBudgetSql(period, { from: '?12', to: '?13' }, repository, { cap: '?9', verified })}`
@@ -182,6 +186,9 @@ export class SimulatedLedger implements RunBilling {
           price_version: priceVersion,
         }));
         return { ok: true, hold: holdOf(runId, [...rows, ...appended]) };
+      }
+      if (within && (await this.db.prepare(`SELECT 1 WHERE ${CLOSED_RUN}`).bind(owner, runId).first())) {
+        return refuse('state_conflict', 'The run is not running');
       }
     }
     return refuse('limit_reached', 'The ledger is busy; try again');
