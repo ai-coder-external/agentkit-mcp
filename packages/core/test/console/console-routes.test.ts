@@ -743,6 +743,11 @@ describe('console API proxy', () => {
     expect((await post('/limits/lower', { perMonthMicros: 8_000_000, clientId: 'some-app' })).json).toMatchObject({
       apps: [{ clientId: 'some-app', perMonthMicros: 8_000_000 }],
     });
+    const repoLimit = { repositoryId: 7001, perDayMicros: 8_000_000 };
+    expect((await post('/limits/lower', repoLimit)).json).toMatchObject({ repositories: [repoLimit] });
+    expect((await post('/limits/lower', { ...repoLimit, clientId: 'some-app' })).status).toBe(400);
+    expect((await post('/limits/lower', { ...repoLimit, repositoryId: 0 })).status).toBe(400);
+    expect((await h.api('POST', '/swarm/limits/lower', agent, repoLimit)).status).toBe(403);
     // Raising has no way through the console, whatever its page sends.
     const raise = await req(h, 'PUT', '/console/api/v1/swarm/limits', {
       headers,

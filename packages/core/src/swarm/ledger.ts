@@ -1,6 +1,6 @@
 import { type BudgetHold, isMicros, type Micros, type Result, refuse, type SwarmBilling } from '@agentkit-mcp/swarm';
 import type { SqlDatabase } from '../store/sql.js';
-import { dayOf, type OperatorLimits, operatorRoomSql } from './spend-limits.js';
+import { dayOf, monthOf, type OperatorLimits, operatorRoomSql, repositoryBudgetSql } from './spend-limits.js';
 
 /** Billing as the gateway uses it: the shared port, plus a person raising the cap of a held run. */
 export interface RunBilling extends SwarmBilling {
@@ -137,18 +137,36 @@ export class SimulatedLedger implements RunBilling {
       if (!decision || decision.entries.length === 0) return { ok: true, hold: holdOf(runId, rows) };
       const { owner, priceVersion, entries } = decision;
       const day = within && dayOf(within.startedAt);
+      const month = within && monthOf(within.startedAt);
+      const period = { owner: '?1', from: '?7', to: '?8', except: '?2' };
+      const repository =
+        "(SELECT json_extract(request, '$.assignments[0].target.repositoryId') FROM swarm_runs WHERE owner = ?1 AND id = ?2)";
+      const verified = 'EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2 AND installation_id IS NOT NULL)';
       const written = await this.db
         .prepare(
           `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at)
            SELECT ?1, ?2, ?3 + e.key, json_extract(e.value, '$[0]'), json_extract(e.value, '$[1]'), ?4, ?5
            FROM json_each(?6) e
            WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3
-             ${within ? `AND ${operatorRoomSql({ owner: '?1', from: '?7', to: '?8', except: '?2', cap: '?9', perOwner: '?10', perDay: '?11' })}` : ''}`,
+             ${
+               within
+                 ? `AND ${operatorRoomSql({ ...period, cap: '?9', perOwner: '?10', perDay: '?11' })}
+             AND ${repositoryBudgetSql(period, { from: '?12', to: '?13' }, repository, { cap: '?9', verified })}`
+                 : ''
+             }`,
         )
         .bind(
           ...[owner, runId, rows.length, priceVersion, this.now(), JSON.stringify(entries)],
-          ...(within && day
-            ? [day.from, day.to, within.capMicros, within.operator.perOwnerDayMicros, within.operator.perDayMicros]
+          ...(within && day && month
+            ? [
+                day.from,
+                day.to,
+                within.capMicros,
+                within.operator.perOwnerDayMicros,
+                within.operator.perDayMicros,
+                month.from,
+                month.to,
+              ]
             : []),
         )
         .run();

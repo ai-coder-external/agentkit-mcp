@@ -301,6 +301,15 @@ describe('a trigger rule', () => {
     expect(await h.rows('SELECT * FROM swarm_trigger_intents')).toEqual([]);
   });
 
+  it('cannot use a saved rule to bypass a tighter repository ceiling', async () => {
+    const h = await harness();
+    await h.rule();
+    value(await h.service.lowerLimits(owner(), { repositoryId: 7001, perRunMicros: 1_000_000 }));
+    expect(await h.send()).toMatchObject({ outcome: 'refused' });
+    expect(await h.runs()).toEqual([]);
+    expect(await h.rows('SELECT * FROM swarm_approvals')).toEqual([]);
+  });
+
   it('names the limit of the person that refused a run', async () => {
     const h = await harness();
     await h.rule();

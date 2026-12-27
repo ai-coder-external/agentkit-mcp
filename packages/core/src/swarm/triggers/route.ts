@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import { logFailure } from '../../observability/log-line.js';
+import { type AccessLoss, parseAccessLoss } from '../github-installation.js';
 import {
   isSignatureHeader,
   MAX_DELIVERY_BYTES,
@@ -44,7 +45,9 @@ async function boundedBody(request: Request, max: number): Promise<Uint8Array<Ar
 export async function receiveGitHubWebhook(
   c: Context,
   secret: string,
-  load: () => Promise<TriggerService>,
+  receiver: Pick<TriggerService, 'deliver'> & {
+    revoke(loss: AccessLoss, body: Uint8Array): Promise<void>;
+  },
 ): Promise<Response> {
   const signature = c.req.header('x-hub-signature-256') ?? null;
   if (!isSignatureHeader(signature)) return c.json({ error: 'invalid_signature' }, 401);
@@ -53,16 +56,25 @@ export async function receiveGitHubWebhook(
   if (!(await verifyGitHubSignature(secret, signature, body))) {
     return c.json({ error: 'invalid_signature' }, 401);
   }
-  let parsed: ReturnType<typeof parseGitHubDelivery>;
+  let parsed: ReturnType<typeof parseGitHubDelivery> | { ok: true; loss: AccessLoss };
   try {
-    parsed = parseGitHubDelivery(c.req.header('x-github-event') ?? null, new TextDecoder().decode(body));
+    const event = c.req.header('x-github-event') ?? null;
+    const text = new TextDecoder().decode(body);
+    if (event === 'installation' || event === 'installation_repositories') {
+      const loss = parseAccessLoss(event, text);
+      if (!loss) return c.json({ outcome: 'ignored', reason: 'unsupported_action' }, 202);
+      parsed = { ok: true, loss };
+    } else parsed = parseGitHubDelivery(event, text);
   } catch {
     // Not logged: the error would quote the payload.
     return c.json({ error: 'invalid_payload' }, 400);
   }
   if (!parsed.ok) return c.json({ outcome: 'ignored', reason: parsed.ignored }, 202);
   try {
-    const work = (await load()).deliver(parsed.delivery, body);
+    const work =
+      'loss' in parsed
+        ? receiver.revoke(parsed.loss, body).then(() => ({ outcome: 'received' as const }))
+        : receiver.deliver(parsed.delivery, body);
     // A caller that hangs up does not cut the start off where the runtime keeps work alive.
     try {
       c.executionCtx.waitUntil(work.catch(() => {}));

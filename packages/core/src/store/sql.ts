@@ -2807,6 +2807,29 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_runs', column: 'tool_calls', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    id: '0084_swarm_repository_limits',
+    // The first hold keeps the GitHub id across renames and record deletion. Existing holds keep
+    // their amounts. Only runs still on file can be attributed when this migration runs.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_repository_limits (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id)
+      )`,
+    ],
+    columns: [{ table: 'swarm_ledger', column: 'repository_id', definition: 'INTEGER' }],
+    after: [
+      `UPDATE swarm_ledger SET repository_id = (
+         SELECT json_extract(r.request, '$.assignments[0].target.repositoryId') FROM swarm_runs r
+         WHERE r.owner = swarm_ledger.owner AND r.id = swarm_ledger.run_id
+       ) WHERE seq = 0 AND repository_id IS NULL AND run_id IN (SELECT id FROM swarm_runs)`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

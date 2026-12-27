@@ -152,6 +152,14 @@ export const CommandBody = z.discriminatedUnion('action', [
 ]);
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
 export const ClientId = z.string().regex(/^[\x21-\x7e]{1,255}$/);
+const repositoryLimitId = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe('GitHub repository ID. Only the owner can set these limits. Do not combine with clientId.');
+const scope = (input: { clientId?: string | undefined; repositoryId?: number | undefined }) =>
+  input.clientId === undefined || input.repositoryId === undefined;
 const limitAmount = z
   .number()
   .int()
@@ -163,6 +171,7 @@ const limit = (what: string) =>
 /** Null is taken here and refused by the service, which says where a limit can be removed. */
 export const LowerLimitsBody = z
   .object({
+    repositoryId: repositoryLimitId,
     perRunMicros: limit('What each run may cost at most'),
     perDayMicros: limit('What the runs started on one UTC day may cost together'),
     perMonthMicros: limit('What the runs started in one UTC month may cost together'),
@@ -171,6 +180,7 @@ export const LowerLimitsBody = z
     ),
   })
   .strict()
+  .refine(scope, { path: ['repositoryId'] })
   .refine(
     (input) => [input.perRunMicros, input.perDayMicros, input.perMonthMicros].some((amount) => amount !== undefined),
     // A refused body is answered with paths only, so the path says what is missing.
@@ -189,10 +199,12 @@ export const SetLimitsBody = z
       .describe(
         'What the runs started in one UTC month may cost together, in micro-dollars; null is no limit. Left out, it stays',
       ),
+    repositoryId: repositoryLimitId,
     clientId: ClientId.optional().describe('Set these as the limits for the runs of this app alone'),
     version: z.number().int().min(0).describe('`version` of the limits the person saw'),
   })
-  .strict();
+  .strict()
+  .refine(scope, { path: ['repositoryId'] });
 /** For an agent: nothing reads the limits, an amount lowers one. */
 export const LimitsToolInput = z
   .object({

@@ -108,17 +108,54 @@ export const allCostSql = (day: DaySql) => sumSql(BORNE, startedOn(day));
  * kept, of one app when `client` is given: the runs still stored, and from the ledger those whose
  * records were deleted.
  */
-export function periodSpentSql({ client, ...period }: DaySql & { client?: string }) {
+export function periodSpentSql({ client, repository, ...period }: DaySql & { client?: string; repository?: string }) {
   const { owner, from, to, except } = period;
-  const app = (column: string) => (client ? ` AND ${column} = ${client}` : '');
-  const stored = sumSql(CHARGED, `r.owner = ${owner} AND ${startedOn(period)}${app('r.client_id')}`);
+  const scope = (alias: 'r' | 's') => {
+    if (client) return ` AND ${alias}.client_id = ${client}`;
+    if (!repository) return '';
+    // A content purge removes the repository from the request before the run record expires.
+    // The opening hold keeps its identity across both deletion steps.
+    const id =
+      alias === 's'
+        ? 's.repository_id'
+        : `COALESCE((SELECT h.repository_id FROM swarm_ledger h WHERE h.owner = r.owner AND h.run_id = r.id AND h.seq = 0),
+        json_extract(r.request, '$.assignments[0].target.repositoryId'))`;
+    return ` AND ${id} = ${repository}`;
+  };
+  const stored = sumSql(CHARGED, `r.owner = ${owner} AND ${startedOn(period)}${scope('r')}`);
   const deleted = `(SELECT COALESCE(SUM(CASE l.kind WHEN 'hold' THEN l.amount_micros WHEN 'release' THEN -l.amount_micros ELSE 0 END), 0)
     FROM swarm_ledger s JOIN swarm_ledger l ON l.run_id = s.run_id
     WHERE s.seq = 0 AND s.owner = ${owner} AND s.created_at >= ${from} AND s.created_at < ${to}
-      AND s.run_id <> ${except}${app('s.client_id')}
+      AND s.run_id <> ${except}${scope('s')}
       AND NOT EXISTS (SELECT 1 FROM swarm_runs r WHERE r.owner = s.owner AND r.id = s.run_id))`;
   return `(${stored} + ${deleted})`;
 }
+/**
+ * The most a repository may still spend on a run, or NULL when it has no limit. Unknown usage
+ * consumes all of a period. The same expression guards the first hold and every later increase,
+ * even after an approval. SQL parameters only, never a repository name from the caller.
+ */
+export function repositoryBudgetSql(
+  day: DaySql,
+  month: { from: string; to: string },
+  repository: string,
+  guard?: { cap: string; verified: string },
+) {
+  const max = SWARM_LIMITS.largestLimitMicros;
+  const room = (limit: string, period: DaySql) =>
+    `CASE WHEN ${limit} IS NULL THEN ${max} ELSE COALESCE(${limit} - ${periodSpentSql({ ...period, repository })}, 0) END`;
+  const ceiling = `MAX(0, MIN(COALESCE(q.run_limit, ${max}), ${room('q.day_limit', day)},
+    ${room('q.month_limit', { ...day, ...month })}))`;
+  // Zero on a run means uncapped. No such run fits any repository limit.
+  const select = guard ? `${guard.cap} > 0 AND ${guard.cap} <= ${ceiling}` : ceiling;
+  const sql = `(SELECT ${select} FROM swarm_repository_limits q WHERE q.owner = ${day.owner} AND q.repository_id = ${repository})`;
+  if (!guard) return sql;
+  // With GitHub disabled a caller supplies the target. Such an id proves no exemption from limits.
+  return `((${repository} IS NULL OR ${guard.verified} OR NOT EXISTS (
+    SELECT 1 FROM swarm_repository_limits WHERE owner = ${day.owner}
+  )) AND COALESCE(${sql}, 1))`;
+}
+
 /** Whether a sum leaves room for `cap` more. A sum that is not known fits no limit. */
 export const fitsSql = (limit: string, sum: string, cap: string) => `(${limit} IS NULL OR ${sum} + ${cap} <= ${limit})`;
 /** Whether a run with this cap fits both limits of the operator next to the other runs of the day. */

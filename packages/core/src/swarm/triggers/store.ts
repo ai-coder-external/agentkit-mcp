@@ -1,4 +1,5 @@
 import { batchChanges, type ChangeCommit, type SqlDatabase } from '../../store/sql.js';
+import { accessUnchanged } from '../github-installation.js';
 import { dayOf } from '../spend-limits.js';
 import { stopRunsStatements } from '../store.js';
 import type { Intent, TriggerRule, TriggerState } from './policy.js';
@@ -176,7 +177,8 @@ export function createTriggerStore(db: SqlDatabase) {
     },
 
     /** False when another live rule holds the repository. An expired one makes room. */
-    async insertRule(rule: TriggerRule, commit: ChangeCommit, declined = false): Promise<boolean> {
+    async insertRule(rule: TriggerRule, commit: ChangeCommit, checkingAt: number, declined = false): Promise<boolean> {
+      const access = accessUnchanged(rule.installationId, rule.repositoryId, checkingAt);
       const results = await commit(
         [
           db
@@ -190,7 +192,7 @@ export function createTriggerStore(db: SqlDatabase) {
               `INSERT INTO swarm_triggers (id, owner, client_id, repository_id, repository, installation_id,
                  github_user_id, triggers, actors, assignee, per_run_micros, per_day_micros, model, state,
                  created_at, updated_at, expires_at, owner_seen_at, updates_draft)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${access.sql} ON CONFLICT DO NOTHING`,
             )
             .bind(
               rule.id,
@@ -212,6 +214,7 @@ export function createTriggerStore(db: SqlDatabase) {
               rule.expiresAt,
               rule.ownerSeenAt,
               declined ? 0 : rule.updatesDraft ? 1 : null,
+              ...access.params,
             ),
         ],
         {

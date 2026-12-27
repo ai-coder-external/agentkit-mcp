@@ -828,15 +828,16 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.swarmCiFixEnabled && !config.swarmGitHubEnabled) {
     throw new Error('SWARM_CI_FIX_ENABLED needs SWARM_GITHUB_ENABLED=true');
   }
-  if (config.swarmGitHubTriggersEnabled) {
-    if (!config.swarmGitHubEnabled) {
-      throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_ENABLED=true');
+  if (config.swarmGitHubTriggersEnabled && !config.swarmGitHubEnabled) {
+    throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_ENABLED=true');
+  }
+  // An installation can lose access even when issues cannot start work.
+  const webhook = env.SWARM_GITHUB_WEBHOOK_SECRET;
+  if (config.swarmGitHubEnabled && (webhook || config.swarmGitHubTriggersEnabled)) {
+    if (!webhook || webhook.length < 32) {
+      throw new Error('SWARM_GITHUB_WEBHOOK_SECRET needs at least 32 characters and is required for GitHub triggers');
     }
-    const secret = env.SWARM_GITHUB_WEBHOOK_SECRET ?? '';
-    if (secret.length < 32) {
-      throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_WEBHOOK_SECRET, at least 32 characters');
-    }
-    Object.defineProperty(config, 'swarmGitHubWebhookSecret', { value: secret, enumerable: false });
+    Object.defineProperty(config, 'swarmGitHubWebhookSecret', { value: webhook, enumerable: false });
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

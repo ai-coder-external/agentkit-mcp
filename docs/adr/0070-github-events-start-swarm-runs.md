@@ -84,8 +84,9 @@ each installation accepts it. The owner connects GitHub and makes the rule on th
 The GitHub Worker is deployed before the gateway that binds its `GitHubStatus` entrypoint
 (`pnpm deploy:swarm:staging`, before the merge, since CI deploys only the gateway).
 
-**Roll back.** Removing `SWARM_GITHUB_TRIGGERS_ENABLED` stops every delivery and keeps the rules; no code
-change is needed. To undo the code, roll back the gateway first, which drops the binding, then the GitHub
+**Roll back.** Removing `SWARM_GITHUB_TRIGGERS_ENABLED` stops issue starts and keeps the rules.
+With the webhook secret configured, [losses of access](../swarm.md#when-github-access-ends) still apply.
+To undo the code, roll back the gateway first, which drops the binding, then the GitHub
 Worker. Migration `0079_swarm_trigger_comments` only adds a table and a column, so an earlier gateway runs
 on it unchanged. Comments already on issues stay.
 

@@ -31,6 +31,7 @@ import type { JobOrigin } from '../tasks/job-store.js';
 import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, purgeGitHubSignIns } from './github-access.js';
+import { type AccessLoss, accessUnchanged, revokeInstallation } from './github-installation.js';
 import { createHandover } from './handover.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
@@ -72,6 +73,7 @@ import {
   planStart,
   raiseRefusal,
   type SpendLimits,
+  smallest,
   usd,
 } from './spend-limits.js';
 import {
@@ -352,6 +354,8 @@ export interface LimitsInput {
   perMonthMicros?: number | null | undefined;
   /** The limits for the runs of this app alone. */
   clientId?: string | undefined;
+  /** The GitHub id, across apps. Only the owner may set this. */
+  repositoryId?: number | undefined;
 }
 export interface LimitsView {
   /** The owner's limits; null is no limit. They apply to runs that start from now on. */
@@ -377,6 +381,7 @@ export interface LimitsView {
   clientId?: string;
   /** Limits for single apps: all of them for the person, only its own for an app. */
   apps: ({ clientId: string } & SpendLimits)[];
+  repositories?: ({ repositoryId: number } & SpendLimits)[];
   /** Changes with every change of a limit. */
   version: number;
   /** The page where the person raises or removes a limit; null when this gateway has none. */
@@ -391,6 +396,8 @@ export interface LimitsChoice {
   perMonthMicros?: number | null | undefined;
   /** The limits for the runs of this app alone. */
   clientId?: string | undefined;
+  /** The GitHub id, across apps. Only the owner may set this. */
+  repositoryId?: number | undefined;
   version: number;
 }
 export interface LimitsLoweredView extends LimitsView {
@@ -835,6 +842,31 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return { ...offered, ciFix: await github.consentsToUpdates(owner) };
   }
 
+  const repositoryRefusal = (amount: number) =>
+    fail(
+      'limit_reached',
+      `This run exceeds the repository limit. At most ${usd(amount)} is available`,
+      'Ask for a smaller amount or have the owner change the repository limits on the account page. A run approval cannot lift them.',
+    );
+
+  /** The repository ceiling also applies to approvals and triggers. Only unnamed caps shrink to fit. */
+  const capFor =
+    (owner: string, input: WorkInput, cap: number | null) =>
+    async (repository: SwarmTerms['repository']): Promise<SwarmResult<number | null>> => {
+      if (!repository) return ok(cap);
+      const room = await store.repositoryBudget(owner, github ? repository.repositoryId : null, now());
+      if (room !== null && room < (input.capMicros ?? leastOf(input))) return repositoryRefusal(room);
+      return ok(smallest(room, cap));
+    };
+
+  /** Raising a cap spends the room left in the day and month the run started in. */
+  const repositoryRoom = async (run: StoredRun) => {
+    const id = run.request.assignments[0]?.target?.repositoryId;
+    return id === undefined
+      ? null
+      : store.repositoryBudget(run.owner, run.installationId === null ? null : id, run.createdAt, run.id);
+  };
+
   async function freshTerms(
     principal: Principal,
     viewer: Viewer,
@@ -843,7 +875,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     web: WebNow,
     allowed: Offered,
   ): Promise<SwarmResult<Ready>> {
-    const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
+    const found = await handover.gather(
+      viewer.filter,
+      jobPrincipal(principal),
+      input,
+      capFor(viewer.owner, input, capMicros),
+    );
     if (!found.ok) return found;
     const pins = await pinsOf(principal, input);
     if (!pins.ok) return pins;
@@ -856,7 +893,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         files,
         retention,
         presetsNow(viewer.owner, web)[0] ?? preset,
-        capMicros,
+        found.value.capMicros,
         allowed,
         pins.value,
       ),
@@ -870,6 +907,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   async function create(
     principal: Principal,
     input: { work: WorkStart; origin: JobOrigin; ready: Ready; asked: SpendApproval | null; allowance: Allowance },
+    checkingAt: number,
   ): Promise<boolean> {
     const { work, ready, asked, allowance } = input;
     const { terms, approval } = ready;
@@ -893,6 +931,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         retention: terms.retention,
         files: terms.files,
         installationId: ready.installationId,
+        checkingAt,
         allowance,
       },
       at,
@@ -981,6 +1020,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       monthEndsAt: monthOf(at).to,
       ...(clientId ? { clientId } : {}),
       apps: await store.clientLimits(owner, clientId),
+      ...(decides ? { repositories: await store.repositoryLimits(owner) } : {}),
       version: allowance.owner.version,
       settingsUrl,
       simulated: true,
@@ -988,16 +1028,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The limits a change starts from: the owner's, or those of one app. The version is always the owner's. */
-  async function limitsFrom(owner: string, clientId: string | undefined): Promise<OwnerLimits> {
+  async function limitsFrom(owner: string, { clientId, repositoryId }: LimitsInput): Promise<OwnerLimits> {
     const { owner: own } = await store.allowance(owner, now(), operator);
-    if (!clientId) return own;
-    const [app] = await store.clientLimits(owner, clientId);
+    if (!clientId && repositoryId === undefined) return own;
+    const [app] =
+      repositoryId === undefined
+        ? await store.clientLimits(owner, clientId)
+        : await store.repositoryLimits(owner, repositoryId);
     const { perRunMicros, perDayMicros, perMonthMicros } = app ?? NO_SPEND_LIMITS;
     return { perRunMicros, perDayMicros, perMonthMicros, version: own.version };
   }
 
   /** What the audit keeps of a change. The month and the app are named where they play a part. */
-  const limitsDetail = (from: SpendLimits, to: SpendLimits, clientId: string | undefined) => ({
+  const limitsDetail = (from: SpendLimits, to: SpendLimits, { clientId, repositoryId }: LimitsInput) => ({
     fromPerRunMicros: from.perRunMicros,
     fromPerDayMicros: from.perDayMicros,
     perRunMicros: to.perRunMicros,
@@ -1006,6 +1049,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       ? {}
       : { fromPerMonthMicros: from.perMonthMicros, perMonthMicros: to.perMonthMicros }),
     ...(clientId ? { clientId } : {}),
+    ...(repositoryId !== undefined ? { repositoryId } : {}),
   });
 
   const controlsOf = async (owner: string): Promise<ControlsView> => ({
@@ -1076,7 +1120,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
-      const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, plan.value.capMicros);
+      const found = await handover.gather(
+        viewer.filter,
+        jobPrincipal(principal),
+        input,
+        capFor(viewer.owner, input, plan.value.capMicros),
+      );
       if (!found.ok) return stopped ?? found;
       const pins = await pinsOf(principal, input);
       if (!pins.ok) return stopped ?? pins;
@@ -1087,7 +1136,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const chosen = await withSkills(
         principal,
         input,
-        termsOf(input, work, files, retention, today, plan.value.capMicros, allowed, pins.value),
+        termsOf(input, work, files, retention, today, found.value.capMicros, allowed, pins.value),
         // A rule runs on text of other people, which must not choose what an agent reads.
         !forRule,
       );
@@ -1160,6 +1209,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const closed = closedTo(owner);
       if (closed) return refused(principal, 'run.start', closed);
+      const checkingAt = now();
+      const accessChanged = async ({ installationId, terms }: Ready) => {
+        if (installationId === null) return false;
+        const guard = accessUnchanged(installationId, terms.repository?.repositoryId ?? null, checkingAt);
+        return !!(await db
+          .prepare(`SELECT 1 WHERE NOT ${guard.sql}`)
+          .bind(...guard.params)
+          .first());
+      };
+      const lost = () => fail('repository_not_allowed', 'GitHub access changed while this request was being checked');
       // Skill copies that no run and no request names yet. They are removed again, so that a start that
       // ends otherwise, or begins anew, leaves none behind.
       const copies = new Set<string>();
@@ -1200,6 +1259,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
             const { github: person } = confirmed.value;
             const terms = { ...confirmed.value.terms, capMicros: cap.value };
+            if (terms.repository) {
+              const room = await store.repositoryBudget(owner, github ? terms.repository.repositoryId : null, now());
+              if (room !== null && cap.value > room) return repositoryRefusal(room);
+            }
             const changed = await handover.recheck(owner, input, terms);
             if (changed) return changed;
             if (terms.tools) {
@@ -1266,6 +1329,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                   digest: await digestOf(input, terms),
                   terms,
                   installationId,
+                  checkingAt,
                   limitsVersion: allowance.owner.version,
                 },
                 now(),
@@ -1283,11 +1347,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               }
               const refusal = !waiting && (await stoppedFor(owner, self.clientId));
               if (refusal) return refused(principal, 'run.start', refusal);
+              if (!waiting && (await accessChanged(ready.value))) return lost();
               if (!waiting) return fail('too_many_approvals', 'Too many requests wait for a decision');
               continue;
             }
           }
-          const created = await create(principal, { work: input, origin, ready: ready.value, asked, allowance });
+          const created = await create(
+            principal,
+            { work: input, origin, ready: ready.value, asked, allowance },
+            checkingAt,
+          );
           if (created) named(ready.value.terms.files);
           const run = await store.runByKey(self, key);
           if (run && !created && !(await repeats(input, run.requestDigest, presetTermsOf(run.request)))) {
@@ -1298,6 +1367,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             const left = laterLines(leftOutOf(input, run.request), run.request.profile === 'coding');
             return ok(startedView(await current(run), viewer, !created, [...left, ...lines]));
           }
+          if (await accessChanged(ready.value)) return lost();
           if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
             return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
           }
@@ -1317,7 +1387,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const view = shown(run, viewer);
       if (!viewer.decides || run.phase !== 'running' || run.ending || run.capMicros === null) return ok(view);
       const allowance = await store.allowance(viewer.owner, run.createdAt, operator, runId);
-      return ok({ ...view, raisableToMicros: Math.max(run.capMicros, highestCap(allowance)) });
+      const room = await repositoryRoom(run);
+      return ok({
+        ...view,
+        raisableToMicros: Math.max(run.capMicros, Math.min(highestCap(allowance), room ?? Infinity)),
+      });
     },
 
     /** The caller's runs, newest first, as last known. */
@@ -1613,6 +1687,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             capMicros,
           });
         if (over) return over;
+        if (capMicros > held) {
+          const room = await repositoryRoom(run);
+          if (room !== null && capMicros > room) return repositoryRefusal(room);
+        }
         detail = { fromMicros: run.capMicros, capMicros };
         command = { kind: 'raise_cap', commandId: `cap:${capMicros}`, capMicros, approvalId: `cap:${capMicros}` };
       } else {
@@ -1716,7 +1794,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.lower', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
-      const { clientId } = input;
+      const { clientId, repositoryId } = input;
+      if (repositoryId !== undefined && (!viewer.decides || clientId !== undefined)) {
+        return refused(
+          principal,
+          'limits.lower',
+          fail('principal_not_allowed', 'Only the owner can set a limit for a repository alone'),
+        );
+      }
       if (clientId && !viewer.decides && clientId !== viewer.filter.client?.clientId) {
         return refused(
           principal,
@@ -1725,7 +1810,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         );
       }
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
-        const from = await limitsFrom(owner, clientId);
+        const from = await limitsFrom(owner, input);
         const {
           perRunMicros = from.perRunMicros,
           perDayMicros = from.perDayMicros,
@@ -1747,12 +1832,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           !changesAny(from, to, differs) ||
           (await store.setLimits(
             owner,
-            { ...to, clientId, version: from.version, keepsApprovals: false },
+            { ...to, clientId, repositoryId, version: from.version, keepsApprovals: false },
             now(),
             committed(principal, {
               action: 'swarm.limits.lower',
               outcome: 'success',
-              detail: limitsDetail(from, to, clientId),
+              detail: limitsDetail(from, to, input),
             }),
           ));
         if (done) return ok({ ...(await limitsOf(viewer)), ...workingUnder(await store.working(owner), viewer) });
@@ -1771,8 +1856,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.set', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
-      const { perRunMicros, perDayMicros, version, clientId } = input;
-      const from = await limitsFrom(owner, clientId);
+      const { perRunMicros, perDayMicros, version, clientId, repositoryId } = input;
+      if (repositoryId !== undefined && clientId !== undefined)
+        return fail('invalid_request', 'Choose an app or a repository');
+      const from = await limitsFrom(owner, input);
       const { perMonthMicros = from.perMonthMicros } = input;
       const to = { perRunMicros, perDayMicros, perMonthMicros };
       if (changesAny(from, to, differs)) {
@@ -1780,12 +1867,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         const lowers = changesAny(to, from, loosens);
         const done = await store.setLimits(
           owner,
-          { ...to, clientId, version, keepsApprovals: !lowers },
+          { ...to, clientId, repositoryId, version, keepsApprovals: !lowers },
           now(),
           committed(principal, {
             action: 'swarm.limits.set',
             outcome: 'success',
-            detail: limitsDetail(from, to, clientId),
+            detail: limitsDetail(from, to, input),
           }),
         );
         if (!done) return fail('limits_changed', 'The limits were changed since they were read. Nothing changed');
@@ -1829,6 +1916,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (!done.ok) return refused(principal, 'github.connect', done);
       await endCoding(viewer.owner);
       return done;
+    },
+
+    /** Only the GitHub webhook, after checking its signature. Never disconnect the person's other repositories. */
+    async loseGitHubAccess(loss: AccessLoss, body: Uint8Array): Promise<void> {
+      const owners = await revokeInstallation(db, audit, deps.github?.connector, loss, body, now);
+      for (const owner of new Set(owners)) await endCoding(owner);
     },
 
     /** Withdraws the consent for draft pull requests: runs on a repository end, and no new one can name one. */

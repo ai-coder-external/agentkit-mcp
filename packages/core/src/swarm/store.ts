@@ -2,6 +2,7 @@ import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, 
 import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
+import { accessUnchanged } from './github-installation.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
 import {
   type Allowance,
@@ -15,6 +16,7 @@ import {
   ownerCostSql,
   ownerSpentSql,
   periodSpentSql,
+  repositoryBudgetSql,
   type SpendLimits,
 } from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
@@ -482,6 +484,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The files of the request, as its terms describe them. */
         files: readonly TermsFile[];
         installationId: number | null;
+        checkingAt: number;
         /** Only of a run with connected tools. */
         connectedTools?: string | undefined;
         allowance: Pick<Allowance, 'owner' | 'client' | 'operator'>;
@@ -490,6 +493,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { request, approval } = run;
+      const access = accessUnchanged(
+        run.installationId,
+        request.assignments[0]?.target?.repositoryId ?? null,
+        run.checkingAt,
+      );
       const { owner: own, client: app, operator } = run.allowance;
       const day = dayOf(now);
       const month = monthOf(now);
@@ -521,7 +529,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                  AND ${limitsVersion('?1')} = ?19
                  AND (?27 IS NULL OR EXISTS
                    (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27))
+                 AND ${repositoryBudgetSql(daySql, monthSql, '?34', { cap: '?11', verified: '?17 IS NOT NULL' })}
                  AND ${operatorRoomSql({ ...daySql, cap: '?11', perOwner: '?25', perDay: '?26' })}
+                 AND ${access.sql}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -558,11 +568,14 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               app?.perRunMicros ?? null,
               app?.perDayMicros ?? null,
               app?.perMonthMicros ?? null,
+              request.assignments[0]?.target?.repositoryId ?? null,
+              ...access.params,
             ),
           db
             .prepare(
-              `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at, client_id)
-               SELECT owner, id, 0, 'hold', cap_micros, price_version, created_at, client_id FROM swarm_runs
+              `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at, client_id, repository_id)
+               SELECT owner, id, 0, 'hold', cap_micros, price_version, created_at, client_id,
+                 json_extract(request, '$.assignments[0].target.repositoryId') FROM swarm_runs
                WHERE owner = ? AND id = ?
                ON CONFLICT DO NOTHING`,
             )
@@ -917,6 +930,56 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       };
     },
 
+    /** Remaining room under the hard limits for one repository. A raise excludes the run itself. */
+    async repositoryBudget(
+      owner: string,
+      repositoryId: number | null,
+      at: number,
+      except = '',
+    ): Promise<number | null> {
+      if (repositoryId === null) {
+        // The gateway has no verified identity for this target. No owner limit may be bypassed.
+        return (await db.prepare('SELECT 1 FROM swarm_repository_limits WHERE owner = ? LIMIT 1').bind(owner).first())
+          ? 0
+          : null;
+      }
+      const day = dayOf(at);
+      const month = monthOf(at);
+      const budget = repositoryBudgetSql(
+        { owner: '?1', from: '?2', to: '?3', except: '?4' },
+        { from: '?5', to: '?6' },
+        '?7',
+      );
+      const row = await db
+        .prepare(`SELECT ${budget} AS amount`)
+        .bind(owner, day.from, day.to, except, month.from, month.to, repositoryId)
+        .first<{ amount: number | null }>();
+      if (!row) throw new Error('The repository limits could not be read');
+      return row.amount;
+    },
+
+    /** The owner's repository limits. Apps never see this list. */
+    async repositoryLimits(owner: string, repositoryId?: number): Promise<({ repositoryId: number } & SpendLimits)[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT repository_id, run_limit, day_limit, month_limit FROM swarm_repository_limits
+           WHERE owner = ?1 AND (?2 IS NULL OR repository_id = ?2) ORDER BY repository_id LIMIT ?3`,
+        )
+        .bind(owner, repositoryId ?? null, SWARM_LIMITS.limitedRepositoriesMax)
+        .all<{
+          repository_id: number;
+          run_limit: number | null;
+          day_limit: number | null;
+          month_limit: number | null;
+        }>();
+      return results.map((row) => ({
+        repositoryId: row.repository_id,
+        perRunMicros: row.run_limit,
+        perDayMicros: row.day_limit,
+        perMonthMicros: row.month_limit,
+      }));
+    },
+
     /** The apps an owner set limits for, or that of one app. */
     async clientLimits(owner: string, clientId?: string): Promise<({ clientId: string } & SpendLimits)[]> {
       const { results } = await db
@@ -935,65 +998,73 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
     },
 
     /**
-     * Replace the limits of an owner, or with `clientId` those for one app, unless any limit changed
+     * Replace the limits of an owner, one app or one repository, unless any limit changed
      * since `version`. Returns whether it did. Open approvals stay good when the change allows more
-     * and nothing less (`keepsApprovals`). A smaller limit of one app ends the approvals of that app only.
+     * and nothing less (`keepsApprovals`). A smaller scoped limit affects only matching approvals.
      */
     async setLimits(
       owner: string,
-      limits: OwnerLimits & { keepsApprovals: boolean; clientId?: string | undefined },
+      limits: OwnerLimits & {
+        keepsApprovals: boolean;
+        clientId?: string | undefined;
+        repositoryId?: number | undefined;
+      },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
-      const { perRunMicros, perDayMicros, perMonthMicros, version, clientId } = limits;
+      const { perRunMicros, perDayMicros, perMonthMicros, version, clientId, repositoryId } = limits;
       const removes = perRunMicros === null && perDayMicros === null && perMonthMicros === null;
       /** Every change bumps the one version of the owner; that for an app touches nothing else there. */
-      const bump = clientId
-        ? db
-            .prepare(
-              `INSERT INTO swarm_controls (owner, updated_at, limits_version)
+      const scope = clientId ?? repositoryId;
+      const table = repositoryId === undefined ? 'swarm_client_limits' : 'swarm_repository_limits';
+      const column = repositoryId === undefined ? 'client_id' : 'repository_id';
+      const bump =
+        scope !== undefined
+          ? db
+              .prepare(
+                `INSERT INTO swarm_controls (owner, updated_at, limits_version)
                SELECT ?1, ?2, ?3 + 1 WHERE ${limitsVersion('?1')} = ?3
                ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, limits_version = ?3 + 1`,
-            )
-            .bind(owner, now, version)
-        : db
-            .prepare(
-              `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, month_limit, limits_version)
+              )
+              .bind(owner, now, version)
+          : db
+              .prepare(
+                `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, month_limit, limits_version)
                SELECT ?1, ?2, ?3, ?4, ?6, ?5 + 1 WHERE ${limitsVersion('?1')} = ?5
                ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, run_limit = ?3, day_limit = ?4, month_limit = ?6,
                  limits_version = ?5 + 1`,
-            )
-            .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros);
+              )
+              .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros);
       // While the version is still the one the change was made from, so before the bump.
-      const forApp = !clientId
-        ? []
-        : removes
-          ? [
-              db
-                .prepare(
-                  `DELETE FROM swarm_client_limits WHERE owner = ?1 AND client_id = ?2 AND ${limitsVersion('?1')} = ?3`,
-                )
-                .bind(owner, clientId, version),
-            ]
-          : [
-              db
-                .prepare(
-                  `INSERT INTO swarm_client_limits (owner, client_id, run_limit, day_limit, month_limit, updated_at)
+      const scoped =
+        scope === undefined
+          ? []
+          : removes
+            ? [
+                db
+                  .prepare(`DELETE FROM ${table} WHERE owner = ?1 AND ${column} = ?2 AND ${limitsVersion('?1')} = ?3`)
+                  .bind(owner, scope, version),
+              ]
+            : [
+                db
+                  .prepare(
+                    `INSERT INTO ${table} (owner, ${column}, run_limit, day_limit, month_limit, updated_at)
                    SELECT ?1, ?7, ?3, ?4, ?6, ?2 WHERE ${limitsVersion('?1')} = ?5
-                   ON CONFLICT (owner, client_id) DO UPDATE SET run_limit = ?3, day_limit = ?4, month_limit = ?6,
+                   ON CONFLICT (owner, ${column}) DO UPDATE SET run_limit = ?3, day_limit = ?4, month_limit = ?6,
                      updated_at = ?2`,
-                )
-                .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros, clientId),
-            ];
+                  )
+                  .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros, scope),
+              ];
       const statements = [
         db
           .prepare(
             `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
-               AND state IN ('pending', 'approved') AND (?3 = 1 OR client_id <> ?4) AND ${limitsVersion('?2')} = ?1`,
+               AND state IN ('pending', 'approved') AND ${limitsVersion('?2')} = ?1
+               AND (?3 = 1 OR client_id <> ?4
+                 OR (?5 IS NOT NULL AND json_extract(terms, '$.repository.repositoryId') IS NOT ?5))`,
           )
-          // Without an app the comparison is with NULL, which holds for no approval.
-          .bind(version, owner, limits.keepsApprovals ? 1 : 0, clientId ?? null),
-        ...forApp,
+          .bind(version, owner, limits.keepsApprovals ? 1 : 0, clientId ?? null, repositoryId ?? null),
+        ...scoped,
         bump,
       ];
       const bumped = statements.length - 1;
@@ -1048,12 +1119,18 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         digest: string;
         terms: SwarmTerms;
         installationId: number | null;
+        checkingAt: number;
         limitsVersion: number;
       },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { owner, clientId, grantId } = input.principal;
+      const access = accessUnchanged(
+        input.installationId,
+        input.terms.repository?.repositoryId ?? null,
+        input.checkingAt,
+      );
       // Those from before the limits changed give room for new ones, up to a ceiling on all of them.
       const stored = `SELECT COUNT(*) FROM swarm_approvals WHERE owner = ? AND state = 'pending' AND expires_at > ?`;
       const open = `${stored} AND ${CURRENT_LIMITS}`;
@@ -1066,6 +1143,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ?
                  AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${allowed('?', '?')}
+                 AND ${access.sql}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -1101,6 +1179,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               clientId,
               owner,
               clientId,
+              ...access.params,
             ),
         ],
         {

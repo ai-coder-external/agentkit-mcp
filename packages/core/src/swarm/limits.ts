@@ -41,6 +41,8 @@ export const SWARM_LIMITS = {
   largestLimitMicros: 1_000_000_000_000,
   /** Apps one answer about limits lists. */
   limitedAppsMax: 100,
+  /** Repository limits shown to their owner. */
+  limitedRepositoriesMax: 100,
   /** How often a start is tried again when other starts used up what it had just been offered. */
   startTries: 5,
   /** How long a request waits for a decision, and how long an approval may be used once given. */

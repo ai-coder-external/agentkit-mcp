@@ -7,6 +7,7 @@ import type { RateLimiter } from '../../modules/gateway/rate-limit.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import { fail, notFound, type SwarmResult } from '../failure.js';
 import { checkedConnector, type GitHubConnector } from '../github-connection.js';
+import { accessUnchanged } from '../github-installation.js';
 import { SWARM_LIMITS } from '../limits.js';
 import type { PageInput, SwarmService } from '../service.js';
 import { inputsFor } from '../terms.js';
@@ -141,6 +142,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     const owner = who.value.subject;
     const account = await connectedUser(owner);
     if (!account) return fail('github_not_connected', 'Connect GitHub on the Swarm page first');
+    const checkingAt = now();
     const found = await connector.resolve({
       userId: account.userId,
       repository: input.repository,
@@ -210,8 +212,17 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       ownerSeenAt: at,
       updatesDraft: input.updatesDraft && quote.updatesDraft,
     };
-    const insert = () => store.insertRule(rule, committed(who.value, 'create', id), !input.updatesDraft);
+    const insert = () => store.insertRule(rule, committed(who.value, 'create', id), checkingAt, !input.updatesDraft);
     if (!(await insert()) && !((await releaseDeadRule(who.value, rule)) && (await insert()))) {
+      const guard = accessUnchanged(rule.installationId, rule.repositoryId, checkingAt);
+      if (
+        await db
+          .prepare(`SELECT 1 WHERE NOT ${guard.sql}`)
+          .bind(...guard.params)
+          .first()
+      ) {
+        return fail('repository_not_allowed', 'GitHub access changed while this rule was being checked');
+      }
       return fail('state_conflict', 'This repository already has a trigger rule. Revoke it first');
     }
     const commentsBlocked = quote.comments === 'permission_missing';

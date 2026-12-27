@@ -28552,7 +28552,7 @@ paths:
       tags:
         - swarm
       summary: "Set a limit that is new or smaller, at once; never raises or removes one"
-      description: "Applies to runs that start from now on; the answer names a run that is still working. A request that was asked for under the earlier limits has to be asked for again. A person's `swarm:manage` token from the console works too, for every run of that person."
+      description: "Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository limit. A smaller limit voids matching approvals and also applies to cap increases. A person's `swarm:manage` token from the console works too, for every run of that person."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -31895,6 +31895,36 @@ components:
               - perMonthMicros
             additionalProperties: false
           description: "Limits for the runs of single apps: all for the person, only its own for an app"
+        repositories:
+          description: "Only for the owner. Hard limits across apps, triggers and approvals for a GitHub repository."
+          type: array
+          items:
+            type: object
+            properties:
+              repositoryId:
+                type: integer
+                minimum: 0
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - repositoryId
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
         version:
           type: integer
           minimum: 0
@@ -32013,6 +32043,36 @@ components:
               - perMonthMicros
             additionalProperties: false
           description: "Limits for the runs of single apps: all for the person, only its own for an app"
+        repositories:
+          description: "Only for the owner. Hard limits across apps, triggers and approvals for a GitHub repository."
+          type: array
+          items:
+            type: object
+            properties:
+              repositoryId:
+                type: integer
+                minimum: 0
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - repositoryId
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
         version:
           type: integer
           minimum: 0
@@ -50939,6 +50999,10 @@ components:
     SwarmLowerLimitsRequest:
       type: object
       properties:
+        repositoryId:
+          description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
+          type: integer
+          exclusiveMinimum: 0
         perRunMicros:
           description: "What each run may cost at most, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is."
           anyOf:
@@ -50990,6 +51054,10 @@ components:
               minimum: 100000
               maximum: 1000000000000
             - type: "null"
+        repositoryId:
+          description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
+          type: integer
+          exclusiveMinimum: 0
         clientId:
           description: "Set these as the limits for the runs of this app alone"
           type: string

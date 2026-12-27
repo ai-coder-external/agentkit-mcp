@@ -24,8 +24,12 @@ import {
 } from './team.js';
 import { CODING_CHECKS, MAIN_ID, type SwarmTerms, type TeamTask, type TermsFile, type WorkInput } from './terms.js';
 
+// Only after GitHub resolved the target do we know which repository's limits to apply.
+type CapFor = (repository: RepositoryTarget | null) => Promise<SwarmResult<number | null>>;
+
 /** What a request works on, checked and complete. */
 export interface Handover {
+  capMicros: number | null;
   /** `later` holds what `maxAssignments` leaves out of this run. */
   work: ResolvedWork & { later?: number[] };
   files: TermsFile[];
@@ -207,7 +211,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     principal: JobPrincipal,
     input: WorkInput,
     earlier: { saved: Map<number, Saved>; repositoryId: number | null } | null,
-    capMicros: number | null,
+    capFor: CapFor,
   ): Promise<SwarmResult<Handover>> {
     const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
     const issue = pick?.issue;
@@ -228,11 +232,14 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       if (findings.length > 0) return refusal(findings.slice(0, 1), null);
     }
     const savedFor = new Map(saved?.file ? [[saved.file.id, MAIN_ID]] : []);
+    const cap = await capFor(repository);
+    if (!cap.ok) return cap;
+    const capMicros = cap.value;
     const tooLow = limitFinding(1, capMicros, { profile: input.profile, priceVersion });
     if (tooLow.length > 0) return refusal(tooLow, null);
     const files = await attach(principal, input.files, savedFor);
     return files.ok
-      ? ok({ work: { ...work.value, ...(drafts.length > 0 ? { drafts } : {}) }, files: files.value })
+      ? ok({ capMicros, work: { ...work.value, ...(drafts.length > 0 ? { drafts } : {}) }, files: files.value })
       : files;
   }
 
@@ -284,7 +291,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     input: WorkInput,
     pieces: readonly Piece[],
     earlier: { saved: Map<number, Saved>; repositoryId: number | null } | null,
-    capMicros: number | null,
+    capFor: CapFor,
   ): Promise<SwarmResult<Handover>> {
     const checked = checkList(pieces);
     const { findings } = checked;
@@ -355,6 +362,9 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       }
     }
     // Only now, so that no place goes to an issue that cannot be used.
+    const cap = await capFor(shared.repository);
+    if (!cap.ok) return cap;
+    const capMicros = cap.value;
     const usable = kept;
     const max = input.maxAssignments;
     let places = issuesPerRun;
@@ -376,7 +386,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       const [only] = kept;
       const alone = only && kept.length === 1 && findings.length === 0 ? aloneOf(input, only) : null;
       if (alone) {
-        const answer = await single(filter, principal, alone, earlier, capMicros);
+        const answer = await single(filter, principal, alone, earlier, capFor);
         return answer.ok ? ok({ ...answer.value, work: { ...answer.value.work, later } }) : answer;
       }
       // Research tasks are numbered by their place in the run.
@@ -426,6 +436,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     findings.push(...limitFinding(kept.length, capMicros, { profile: input.profile, priceVersion }));
     if (findings.length > 0) return refusal(findings, { input, kept: max === undefined ? kept : usable });
     return ok({
+      capMicros,
       work: { ...shared, tasks, ...(drafts.length > 0 ? { drafts } : {}), ...(later.length > 0 ? { later } : {}) },
       files,
     });
@@ -437,7 +448,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       filter: RunFilter,
       principal: JobPrincipal,
       input: WorkInput,
-      capMicros: number | null,
+      capFor: CapFor,
     ): Promise<SwarmResult<Handover>> {
       const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
       const pieces = piecesOf(input);
@@ -445,8 +456,8 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       const earlier = pick?.continueRun ? await earlierWork(filter, pick.continueRun, input.privacy, named) : ok(null);
       if (!earlier.ok) return earlier;
       return pieces
-        ? list(filter, principal, input, pieces, earlier.value, capMicros)
-        : single(filter, principal, input, earlier.value, capMicros);
+        ? list(filter, principal, input, pieces, earlier.value, capFor)
+        : single(filter, principal, input, earlier.value, capFor);
     },
 
     /** What became wrong with approved terms since they were shown; null when they still hold. */
