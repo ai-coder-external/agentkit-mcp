@@ -225,7 +225,9 @@ describe('project ceilings', () => {
     const rows = await h.rows<{ detail: string }>(
       "SELECT detail FROM audit_events WHERE action LIKE 'swarm.limits.%' AND outcome='success' ORDER BY rowid",
     );
-    expect(rows.map(({ detail }) => JSON.parse(detail))).toMatchObject([ordered, clear]);
+    expect(rows.map(({ detail }) => JSON.parse(detail))).toMatchObject(
+      [ordered, clear].map((limit) => ({ ...limit, projectRepositoryIds: '7001,7002' })),
+    );
   });
 
   it('shares settled charges across clients and repositories after deletion and combines overlapping limits', async () => {

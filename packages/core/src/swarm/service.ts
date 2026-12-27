@@ -1084,7 +1084,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       : { fromPerMonthMicros: from.perMonthMicros, perMonthMicros: to.perMonthMicros }),
     ...(clientId ? { clientId } : {}),
     ...(repositoryId !== undefined ? { repositoryId } : {}),
-    ...(projectRepositoryIds ? { projectRepositoryIds } : {}),
+    ...(projectRepositoryIds ? { projectRepositoryIds: projectRepositoryIds.join(',') } : {}),
   });
 
   const controlsOf = async (owner: string): Promise<ControlsView> => ({
