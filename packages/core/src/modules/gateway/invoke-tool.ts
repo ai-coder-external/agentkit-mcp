@@ -213,6 +213,7 @@ export interface InvokeVia {
     assignmentId: string;
     connectionId: string;
     grantExpiresAt?: number | undefined;
+    mayDispatch: () => Promise<boolean>;
     secrets: string[];
   };
 }
@@ -674,6 +675,21 @@ async function governedInvoke(
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
     return toolError('invalid_arguments', 'Arguments must be plain JSON values');
   }
+  type DispatchDenial = 'run_stopped' | 'grant_expired';
+  const dispatchDenial = async (run: NonNullable<InvokeVia['unattended']>): Promise<DispatchDenial | undefined> => {
+    if (!(await run.mayDispatch())) return 'run_stopped';
+    if (run.grantExpiresAt !== undefined && ctx.now() >= run.grantExpiresAt) return 'grant_expired';
+    return undefined;
+  };
+  const refuseDispatch = async (reason: DispatchDenial) => {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason } });
+    return toolError(
+      'policy_denied',
+      reason === 'grant_expired'
+        ? 'The API Vault grant for this tool expired. Do not retry'
+        : 'This run no longer accepts tool calls. Do not retry',
+    );
+  };
   // A REST connection's call (ADR 0033) goes through its execution adapter: the request is built and
   // checked against the stored definitions now, before any approval is requested or used up, so a
   // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
@@ -701,6 +717,11 @@ async function governedInvoke(
       ...(execution.sessionId === null ? {} : { sessionId: execution.sessionId }),
     };
     Object.assign(detail, traceFields);
+    // Resolving the REST environment can renew its OAuth grant.
+    if (via.unattended) {
+      const denial = await dispatchDenial(via.unattended);
+      if (denial) return refuseDispatch(denial);
+    }
     const prepared = await traceStep(trace, 'rest prepare', () =>
       adapter.prepare({
         owner: definitionOwner,
@@ -1305,8 +1326,7 @@ async function governedInvoke(
   // Resolving policy, the environment and the request can itself outlast a Swarm grant.
   if (via.unattended?.grantExpiresAt !== undefined && ctx.now() >= via.unattended.grantExpiresAt) {
     await releaseLimits?.();
-    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'grant_expired' } });
-    return toolError('policy_denied', 'The API Vault grant for this tool expired. Do not retry');
+    return refuseDispatch('grant_expired');
   }
   // The key is taken last, so a call refused before it leaves the key free.
   const claimedAt = ctx.now();
@@ -1360,6 +1380,22 @@ async function governedInvoke(
     toolName: tool.name,
     ...(connection.kind === 'rest' ? { protocol: 'rest' as const } : {}),
   });
+  // A stop can commit during policy checks, an MCP handshake or REST authorization. Check each
+  // outbound request of a reserved Swarm call, including later pages, before charging the HTTP budget.
+  let dispatchDenied: DispatchDenial | undefined;
+  const checkDispatch = async (run: NonNullable<InvokeVia['unattended']>) => {
+    const denial = await dispatchDenial(run);
+    dispatchDenied ??= denial;
+    if (dispatchDenied) throw new Error(dispatchDenied);
+  };
+  const duringRun = (send: UpstreamTarget['fetch']): UpstreamTarget['fetch'] => {
+    const run = via.unattended;
+    if (!run) return send;
+    return async (url, init) => {
+      await checkDispatch(run);
+      return send(url, init);
+    };
+  };
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
     let result: CallToolResult;
@@ -1370,15 +1406,17 @@ async function governedInvoke(
       span.span?.setAttribute('gateway.execution.runtime', restCall.device ? 'device' : 'cloud');
       result = await (restAdapter ?? cloudRestAdapter(ctx)).send(restCall, {
         signal: request.mcpReq.signal,
-        instrument: (inner, role) => span.instrumentFetch(budget.wrap(inner), role),
+        instrument: (inner, role) => duringRun(span.instrumentFetch(budget.wrap(inner), role)),
         trace: execution as ExecutionTrace,
         metrics,
       });
     } else {
+      // Reading an MCP credential can itself renew an OAuth grant.
+      if (via.unattended) await checkDispatch(via.unattended);
       upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span }, timeoutMs);
       used = upstream.credential;
       result = await callTool(
-        { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
+        { ...upstream, fetch: duringRun(span.instrumentFetch(upstream.fetch)) },
         { name: tool.name, arguments: input.arguments },
         {
           signal: request.mcpReq.signal,
@@ -1462,6 +1500,10 @@ async function governedInvoke(
     );
   } catch (error) {
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    if (dispatchDenied) {
+      span.end('policy_denied');
+      return refuseDispatch(dispatchDenied);
+    }
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
     const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;

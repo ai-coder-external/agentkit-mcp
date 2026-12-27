@@ -1,4 +1,12 @@
-import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import {
+  type AssignmentView,
+  type PurgeEvidence,
+  type RunRequest,
+  type RunSnapshot,
+  type RunState,
+  type SwarmError,
+  TERMINAL_RUN_STATES,
+} from '@agentkit-mcp/swarm';
 import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import {
   batchChanges,
@@ -284,6 +292,13 @@ const allowed = (owner: string, client: string) =>
    AND NOT EXISTS (SELECT 1 FROM swarm_triggers WHERE owner = ${owner} AND client_id = ${client}
      AND state <> 'active')`;
 
+// The same live run must authorize both reservation and dispatch. Releasing a stop never clears
+// ending on an already revoked run, even if the runtime has not been notified yet.
+const CALLABLE = `owner = ?1 AND id = ?2 AND ${WORKING} AND submitted_at IS NOT NULL
+  AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
+  AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
+  AND connected_tools IS NOT NULL AND ${allowed('?1', 'swarm_runs.client_id')}`;
+
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
 const limitsVersion = (owner: string) =>
   `COALESCE((SELECT limits_version FROM swarm_controls WHERE owner = ${owner}), 0)`;
@@ -396,14 +411,20 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return row ? toRun(row) : null;
     },
 
-    /** Count one tool call of a run. False when the run has none left. */
-    async countToolCall(owner: string, id: string, most: number): Promise<boolean> {
+    /** Reserve a call only if both the run and the owner's controls still allow it. */
+    async countToolCall(owner: string, id: string, most: number, now: number): Promise<boolean> {
       const row = await db
         .prepare(
-          'UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE owner = ? AND id = ? AND tool_calls < ? RETURNING tool_calls',
+          `UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE ${CALLABLE} AND tool_calls < ?4 RETURNING tool_calls`,
         )
-        .bind(owner, id, most)
+        .bind(owner, id, now, most)
         .first();
+      return row !== null;
+    },
+
+    /** A reserved call can be the last one. Do not require room for another. */
+    async mayDispatchTool(owner: string, id: string, now: number): Promise<boolean> {
+      const row = await db.prepare(`SELECT 1 FROM swarm_runs WHERE ${CALLABLE}`).bind(owner, id, now).first();
       return row !== null;
     },
 

@@ -306,7 +306,9 @@ export async function callConnectedTool(
       return deny('grant_expired', 'The API Vault grant for this tool expired. Do not retry');
     const connection = await ctx.connections.get(owner, pin.connectionId);
     if (!connection) return deny('server_not_found', 'The server of this tool is no longer connected');
-    if (!(await store.countToolCall(owner, runId, CONTRACT_LIMITS.toolCalls))) {
+    const mayDispatch = () => store.mayDispatchTool(owner, runId, ctx.now());
+    if (!(await store.countToolCall(owner, runId, CONTRACT_LIMITS.toolCalls, ctx.now()))) {
+      if (!(await mayDispatch())) return deny('run_stopped', 'This run no longer accepts tool calls. Do not retry');
       return deny('limit_reached', `This run used all its ${CONTRACT_LIMITS.toolCalls} tool calls`);
     }
     const secrets: string[] = [];
@@ -315,7 +317,10 @@ export async function callConnectedTool(
       principal,
       { server: connection.name, tool: pin.tool, arguments: args, fingerprint: pin.fingerprint },
       detachedRequest(AbortSignal.timeout(REQUEST_CALL_TIMEOUT_MS)),
-      { unattended: { runId, assignmentId, connectionId: pin.connectionId, grantExpiresAt, secrets }, newCall: true },
+      {
+        unattended: { runId, assignmentId, connectionId: pin.connectionId, grantExpiresAt, mayDispatch, secrets },
+        newCall: true,
+      },
     );
     const text = textOf(result);
     const whole = `${JSON.stringify(result)}\n${text}`;
