@@ -986,6 +986,11 @@ is no tool, route or advertised scope.
   the `SwarmGatewayTools` entrypoint over a service binding: no route or token reaches it, it takes owner,
   client, connection and tool from the run row, and it calls as a principal that holds `mcp:invoke` for those
   tools only. Permission modes, held approvals, elicitation and background calls do not apply.
+  For a cloud API Vault read, a caller can also supply the preview's `tools[].grantRef` to pin that
+  operation and active environment. The gateway checks the same owner, app, grant, delegation chain
+  and tool fingerprint. This gives no additional authority. The deadline is the earlier of two hours
+  from preview and the preview token's expiry. It limits the spending approval and calls of that tool.
+  Device routes and AK Vault leases remain unavailable to runs.
 - **Deleting content** (`purge`) takes `swarm:run` for the client that asked or the owner's
   `swarm:manage`, and only a finished run.
 - **Private work** needs a model approved for it. The shipped preset is not, so a private preview or

@@ -100,6 +100,7 @@ import {
 } from './team.js';
 import {
   digestOf,
+  firstGrantExpiry,
   modelInWords,
   type Offered,
   presetTermsOf,
@@ -184,7 +185,7 @@ export interface SwarmPages {
 /** The terms as answers show them. Only the person who decides gets the full text for every agent. */
 export type TermsView = Omit<SwarmTerms, 'tasks' | 'drafts' | 'tools'> & {
   /** Without the server's text: the names, and the alias the agent uses. */
-  tools?: Pick<PinnedTool, 'alias' | 'connection' | 'tool'>[];
+  tools?: Pick<PinnedTool, 'alias' | 'connection' | 'tool' | 'grantRef' | 'grantExpiresAt'>[];
   tasks?: (Omit<TeamTask, 'instructions'> & { instructions?: string })[];
 };
 export interface QuoteView {
@@ -802,11 +803,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The connected tools a request names, resolved for this caller; undefined when it names none. */
-  async function pinsOf(principal: Principal, input: WorkInput): Promise<SwarmResult<PinnedTool[] | undefined>> {
+  async function pinsOf(
+    principal: Principal,
+    input: WorkInput,
+    preview = false,
+  ): Promise<SwarmResult<PinnedTool[] | undefined>> {
     if (!input.tools) return ok(undefined);
     if (!deps.tools)
       return fail('tools_unavailable', 'This gateway cannot give a run connected tools. Nothing was started');
-    return deps.tools.resolve(principal, input.tools);
+    return deps.tools.resolve(principal, input.tools, preview);
   }
   /**
    * Store the snapshots a run or a request is about to name, and add each to `copies`. They outlast the
@@ -917,8 +922,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   ): Promise<boolean> {
     const { work, ready, asked, allowance } = input;
     const { terms, approval } = ready;
-    const at = now();
     const runId = `swr_${bareUuid()}`;
+    const digest = await digestOf(work, terms);
+    const connectedTools = terms.tools && deps.tools ? await deps.tools.seal(principal, terms.tools, runId) : undefined;
+    // A grant can expire during hashing or sealing. Re-resolve on the next attempt without taking a hold.
+    const at = now();
+    if (at >= firstGrantExpiry(terms)) return false;
     const request = runRequest(
       terms,
       { runId, principal: jobPrincipal(principal), approvalId: approval?.id ?? null, github: ready.github },
@@ -927,13 +936,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return store.insertRun(
       {
         request,
-        digest: await digestOf(work, terms),
+        digest,
         key: work.idempotencyKey,
         origin: input.origin,
         leaseId: crypto.randomUUID(),
         approval,
         askedId: asked?.id ?? null,
-        ...(terms.tools && deps.tools ? { connectedTools: await deps.tools.seal(principal, terms.tools) } : {}),
+        ...(connectedTools ? { connectedTools } : {}),
         retention: terms.retention,
         files: terms.files,
         installationId: ready.installationId,
@@ -1134,7 +1143,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         capFor(viewer.owner, input, plan.value.capMicros),
       );
       if (!found.ok) return stopped ?? found;
-      const pins = await pinsOf(principal, input);
+      const pins = await pinsOf(principal, input, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
       const web = await webNow();
@@ -1277,7 +1286,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               // What the person approved is exactly what the agent gets, or nothing starts.
               const current = await pinsOf(principal, input);
               if (!current.ok) return current;
-              if (current.value?.some((pin, i) => pin.fingerprint !== terms.tools?.[i]?.fingerprint)) {
+              if (
+                current.value?.length !== terms.tools.length ||
+                current.value.some((pin, i) => {
+                  const shown = terms.tools?.[i];
+                  return (
+                    pin.connectionId !== shown?.connectionId ||
+                    pin.tool !== shown.tool ||
+                    pin.fingerprint !== shown.fingerprint ||
+                    pin.grantExpiresAt !== shown.grantExpiresAt
+                  );
+                })
+              ) {
                 return fail(
                   'approval_expired',
                   'A connected tool changed since this was asked for. Nothing was started',
@@ -1328,19 +1348,23 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             ready = ok({ ...ready.value, terms: stored.value });
             if (plan.value.asks) {
               const { terms, installationId } = ready.value;
+              const digest = await digestOf(input, terms);
+              const at = now();
+              if (at >= firstGrantExpiry(terms))
+                return fail('tool_not_usable', 'An API Vault grant expired. Nothing was started');
               const id = `swa_${bareUuid()}`;
               await store.insertApproval(
                 {
                   principal: self,
                   id,
                   key,
-                  digest: await digestOf(input, terms),
+                  digest,
                   terms,
                   installationId,
                   checkingAt,
                   limitsVersion: allowance.owner.version,
                 },
-                now(),
+                at,
                 committed(principal, {
                   action: 'swarm.approval.request',
                   outcome: 'approval_required',
@@ -2188,7 +2212,17 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
   const { tasks, drafts, tools, ...plain } = terms;
   const rest = {
     ...plain,
-    ...(tools ? { tools: tools.map(({ alias, connection, tool }) => ({ alias, connection, tool })) } : {}),
+    ...(tools
+      ? {
+          tools: tools.map(({ alias, connection, tool, grantRef, grantExpiresAt }) => ({
+            alias,
+            connection,
+            tool,
+            ...(grantRef && { grantRef }),
+            ...(grantExpiresAt && { grantExpiresAt }),
+          })),
+        }
+      : {}),
   };
   if (!tasks) {
     const lines = [
