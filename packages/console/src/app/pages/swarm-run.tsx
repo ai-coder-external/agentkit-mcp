@@ -79,7 +79,11 @@ function ConnectionLine({ feed, now, onRetry }: { feed: RunFeed; now: number; on
       <div class="notice notice-warn" role="status">
         <strong>Reconnecting…</strong>
         <div>
-          {checkedAt === null ? 'Nothing was read yet.' : 'This is the last known state; the run may be further along.'}
+          {failure?.code === 'event_gap'
+            ? 'Some activity is missing. Trying again from the last confirmed step.'
+            : checkedAt === null
+              ? 'Nothing was read yet.'
+              : 'This is the last known state; the run may be further along.'}
           {checkedAt === null ? null : (
             <>
               {' '}
@@ -689,7 +693,11 @@ function RunDetail({ id, files }: RunPageProps) {
         )}
       </Panel>
       <Panel title="Timeline" id="swarm-timeline">
-        <Timeline events={events} tasks={tasks} now={now} deleted={gone || run.content.runtimeDeletion !== null} />
+        {feed.historyExpired && !gone ? (
+          <p class="empty-state">The activity log has expired. You can still review the run summary.</p>
+        ) : (
+          <Timeline events={events} tasks={tasks} now={now} deleted={gone || run.content.runtimeDeletion !== null} />
+        )}
       </Panel>
     </>
   );
