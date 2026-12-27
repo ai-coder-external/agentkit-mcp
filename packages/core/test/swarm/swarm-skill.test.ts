@@ -157,6 +157,7 @@ async function vocabulary(): Promise<Set<string>> {
     ...Object.values(SWARM_TOOL_SCOPES),
     SCOPES.mcpDiscover,
     SCOPES.mcpInvoke,
+    SCOPES.skillsRead,
     ...SKILL_COMPAT_TOOL_NAMES,
   ]);
   for (const tool of tools) {
@@ -166,6 +167,8 @@ async function vocabulary(): Promise<Set<string>> {
   }
   // With GitHub connections, a repository is named in another form.
   collect(z.toJSONSchema(inputsFor(true).preview), known);
+  // With their flags on, a run also takes skills and connected tools.
+  collect(z.toJSONSchema(inputsFor(true, true, true).preview), known);
   for (const schema of Object.values(SWARM_RESPONSE_SCHEMAS)) collect(z.toJSONSchema(schema), known);
   return known;
 }
@@ -324,6 +327,8 @@ ${entries.join('')}};
       `${CONTRACT_LIMITS.inputs}`,
       mebibytes(CONTRACT_LIMITS.inputBytes),
       mebibytes(CONTRACT_LIMITS.inputTotalBytes),
+      `${CONTRACT_LIMITS.skills}`,
+      `${CONTRACT_LIMITS.tools}`,
       `${SWARM_LIMITS.filesPerRun}`,
       mebibytes(CONTRACT_LIMITS.outputBytes),
       mebibytes(SWARM_LIMITS.fileBytesPerRun),

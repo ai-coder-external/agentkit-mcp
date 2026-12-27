@@ -113,6 +113,8 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Files attached to a run | 10 |
 | One attached file | 2 MiB |
 | All attached files together | 8 MiB |
+| Skills in one run | 3 |
+| Connected tools in one run | 10 |
 | Files a run hands over, or 10 for each agent when that is more | 40 |
 | One file it hands over | 10 MiB |
 | All of those together | 50 MiB |
