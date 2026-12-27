@@ -115,7 +115,7 @@ function discrepancy(run: TariffRecord, actual: number, open: number, cap: numbe
 }
 
 /** Only for showing amounts: nobody holds or buys credits. */
-const CREDITS_PER_USD = 100;
+export const CREDITS_PER_USD = 100;
 const usageSchema = AttemptUsageSchema.array();
 
 const usd = (micros: number) => `${micros < 0 ? '-' : ''}$${(Math.abs(micros) / MICROS_PER_USD).toFixed(6)}`;
