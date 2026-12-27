@@ -100,7 +100,19 @@ const SwarmTerms = z.object({
   retention,
   repository: RepositoryTargetSchema.nullable(),
   tools: z
-    .array(z.object({ alias: z.string(), connection: z.string(), tool: z.string() }))
+    .array(
+      z.object({
+        alias: z.string(),
+        connection: z.string(),
+        tool: z.string(),
+        grantRef: z.string().optional().describe('Cloud API Vault preview only. Copy into the same tool at start'),
+        grantExpiresAt: z
+          .number()
+          .int()
+          .optional()
+          .describe('Unix milliseconds. After this the run cannot use this grant'),
+      }),
+    )
     .optional()
     .describe('Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access'),
   tasks: z

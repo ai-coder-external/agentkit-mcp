@@ -80,7 +80,7 @@ const skillsField = z
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
   .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
-const toolsField = ConnectedToolsInput.optional().describe('[{connection,tool}], reads');
+const toolsField = ConnectedToolsInput.optional().describe('Reads. Keep preview grantRef.');
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
 const REPOSITORY_ISSUE = {
@@ -304,11 +304,23 @@ export function skillLines({ files, model }: Pick<SwarmTerms, 'files' | 'model'>
       ];
 }
 
+/** A spending approval cannot extend a tool grant. A running agent can keep using its other tools. */
+export function firstGrantExpiry({ tools }: Pick<SwarmTerms, 'tools'>): number {
+  return Math.min(...(tools ?? []).map(({ grantExpiresAt }) => grantExpiresAt ?? Infinity));
+}
+
 /** What a person reads about connected tools before a run starts, and nothing without any. */
 export function toolLines({ tools, model }: Pick<SwarmTerms, 'tools' | 'model'>): string[] {
   if (!tools) return [];
   return [
     `Connected tools for the agent, read only: ${tools.map(({ connection, tool }) => `${connection}/${tool}`).join(', ')}. What they answer goes to the AI model, ${modelInWords(model)}, and is kept with the run. The agents have no web tools, but a connected server itself may reach outside. Removing the app's access at your account does not end these calls; stopping the run does.`,
+    ...tools.flatMap(({ connection, tool, grantExpiresAt }) =>
+      grantExpiresAt === undefined
+        ? []
+        : [
+            `The API Vault grant for ${connection}/${tool} expires at ${new Date(grantExpiresAt).toISOString()}. The run may continue without this tool.`,
+          ],
+    ),
   ];
 }
 
@@ -461,7 +473,7 @@ const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
   ...(input.skills ? { skills: input.skills } : {}),
-  ...(input.tools ? { tools: input.tools.map(({ connection, tool }) => ({ connection, tool })) } : {}),
+  ...(input.tools ? { tools: input.tools } : {}),
   // Like the cap, one left out means the one the request already has.
   ...countLimitsOf({ ...stored, ...countLimitsOf(input) }),
   ...(input.tasks ? { tasks: input.tasks.map(({ task, after = [] }) => ({ task, after })) } : {}),

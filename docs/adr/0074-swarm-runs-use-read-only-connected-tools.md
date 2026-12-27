@@ -18,6 +18,11 @@ to stay a party that receives an authorized request and holds nothing that can b
    Each is resolved as a call would be and pinned by its fingerprint. A run with tools is asked about
    only where the spending limits require it; its plan and any approval request name the tools and say that
    their answers go to the model provider and into the run's storage. Trigger rules cannot name tools.
+   For approved cloud API Vault reads, a preview also returns an optional `grantRef`. It binds a deadline
+   to the owner, client, grant, delegation chain, connection, active environment, operation and fingerprint.
+   Supplying it at start narrows the request to the previewed operation. The gateway resolves all permissions
+   again. Clients that name tools alone keep the previous behavior. The reference cannot start work by itself
+   or use an AK Vault device lease.
 2. **Only reads.** A tool is taken when both its risk and its effect are `read` and the policy lets the
    caller invoke it without asking. Built-in modules, shared connections, device routes, code mode,
    workflows, functions, batches and service principals cannot be used.
@@ -33,6 +38,10 @@ to stay a party that receives an authorized request and holds nothing that can b
    asked is kept sealed. Each call checks again: the run is running and before its deadline, nobody stopped
    it or revoked its client, the connection is enabled, the tool is unchanged and still only reads, policy
    allows it, and the run has made fewer than 100 calls.
+   With a reference, the gateway seals the pins and deadlines for that run. Only the caller receives the
+   reference, and only at preview. The spending request and each referenced read expire no later than the
+   preview token or two hours from preview, whichever is earlier. A gateway rolled back to the old format
+   cannot open these pins, so calls on that run fail closed.
 5. **Unattended.** The call goes through the governed `invokeTool` path with a narrowed principal. No
    permission mode applies, so `automatic` cannot let a write through; nothing is held for approval, moved
    to the background or answered by elicitation; nothing is read from or written to the response cache; and

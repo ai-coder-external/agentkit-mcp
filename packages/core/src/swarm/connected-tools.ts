@@ -16,6 +16,7 @@ import { evaluatePolicy } from '../policy/evaluate.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
 import { revealsSecret } from '../upstream/upstream-error.js';
 import { fail, type SwarmResult } from './failure.js';
+import { SWARM_LIMITS } from './limits.js';
 import type { SwarmStore } from './store.js';
 import type { ConnectedToolsInput, PinnedTool } from './tool-inputs.js';
 
@@ -27,20 +28,65 @@ import type { ConnectedToolsInput, PinnedTool } from './tool-inputs.js';
 
 export interface ConnectedTools {
   /** Against what this caller may use now. All are taken or the request is refused. */
-  resolve(principal: Principal, asked: ConnectedToolsInput): Promise<SwarmResult<PinnedTool[]>>;
+  resolve(principal: Principal, asked: ConnectedToolsInput, preview?: boolean): Promise<SwarmResult<PinnedTool[]>>;
   /** What the run keeps for its calls: the pins, and who asked, sealed. */
-  seal(principal: Principal, pins: readonly PinnedTool[]): Promise<string>;
+  seal(principal: Principal, pins: readonly PinnedTool[], runId: string): Promise<string>;
 }
 
-interface Kept {
-  v: 1;
-  requester: string;
-  tools: Pick<PinnedTool, 'alias' | 'connectionId' | 'tool' | 'fingerprint'>[];
-}
+type CallPin = Pick<PinnedTool, 'alias' | 'connectionId' | 'tool' | 'fingerprint' | 'grantExpiresAt'>;
+type Kept = { v: 1; requester: string; tools: CallPin[] } | { v: 2; sealed: EncryptedCredential };
 type Requester = Pick<Principal, 'clientId' | 'kind' | 'grantId' | 'actors'>;
 
 const BINDING = 'swarm-tools';
 const PURPOSE = 'gateway.swarm_tools';
+const GRANTED_TOOLS = 'gateway.swarm_granted_tools';
+const GRANT = 'gateway.swarm_api_vault_grant';
+
+/**
+ * A reference proves which approved operation was previewed. It grants no access. The gateway
+ * has to resolve everything again to open it, under the same owner, app and grant. Only the
+ * deadline is sealed. A REST fingerprint covers the endpoint, variables and credential slot.
+ */
+async function vaultGrant(
+  ctx: GatewayContext,
+  principal: Principal,
+  pin: PinnedTool,
+  environmentId: string,
+  preview: boolean,
+  reference?: string,
+): Promise<Pick<PinnedTool, 'grantRef' | 'grantExpiresAt'> | null> {
+  const binding = {
+    owner: principal.subject,
+    connectionId: JSON.stringify([
+      principal.kind,
+      principal.clientId,
+      principal.grantId ?? null,
+      principal.actors ?? [],
+      pin.connectionId,
+      pin.connection,
+      environmentId,
+      pin.tool,
+      pin.fingerprint,
+    ]),
+  };
+  if (reference === undefined) {
+    const grantExpiresAt = Math.min(ctx.now() + SWARM_LIMITS.runCeilingMs, principal.expiresAt * 1000);
+    if (!Number.isSafeInteger(grantExpiresAt) || grantExpiresAt <= ctx.now()) return null;
+    const sealed = await ctx.vault.sealData(grantExpiresAt, binding, GRANT);
+    return { grantRef: btoa(JSON.stringify(sealed)), grantExpiresAt };
+  }
+  try {
+    const { keyId, iv, ciphertext } = JSON.parse(atob(reference)) as EncryptedCredential;
+    const sealed = { keyId, iv, ciphertext };
+    if (btoa(JSON.stringify(sealed)) !== reference) return null;
+    const grantExpiresAt = await ctx.vault.openData(sealed, binding, GRANT);
+    if (typeof grantExpiresAt !== 'number' || !Number.isSafeInteger(grantExpiresAt) || grantExpiresAt <= ctx.now())
+      return null;
+    return { ...(preview && { grantRef: reference }), grantExpiresAt };
+  } catch {
+    return null;
+  }
+}
 
 /** A name the agent can write, from the names the person reads. */
 function aliasOf(connection: string, tool: string, taken: ReadonlySet<string>): string {
@@ -60,6 +106,7 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     principal: Principal,
     asked: ConnectedToolsInput[number],
     taken: ReadonlySet<string>,
+    preview: boolean,
   ): Promise<SwarmResult<PinnedTool>> {
     const owner = principal.subject;
     const refused = (why: string) =>
@@ -100,22 +147,25 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     if (JSON.stringify(schema).length > CONTRACT_LIMITS.toolSchemaChars) {
       return refused('has an input schema too large for a run');
     }
-    return {
-      ok: true,
-      value: {
-        alias: aliasOf(connection.name, tool.name, taken),
-        connectionId: connection.id,
-        connection: connection.name,
-        tool: tool.name,
-        fingerprint: tool.fingerprint,
-        description: capText(tool.description ?? '', CONTRACT_LIMITS.toolDescriptionChars),
-        inputSchema: schema as Record<string, unknown>,
-      },
+    const pin: PinnedTool = {
+      alias: aliasOf(connection.name, tool.name, taken),
+      connectionId: connection.id,
+      connection: connection.name,
+      tool: tool.name,
+      fingerprint: tool.fingerprint,
+      description: capText(tool.description ?? '', CONTRACT_LIMITS.toolDescriptionChars),
+      inputSchema: schema as Record<string, unknown>,
     };
+    if (asked.grantRef !== undefined || (preview && environment)) {
+      const grant = environment && (await vaultGrant(ctx, principal, pin, environment.id, preview, asked.grantRef));
+      if (!grant) return refused('has no matching unexpired cloud API Vault grant');
+      Object.assign(pin, grant);
+    }
+    return { ok: true, value: pin };
   }
 
   return {
-    async resolve(principal, asked) {
+    async resolve(principal, asked, preview = false) {
       // A machine client has no person who owns the connections and reads what is asked for.
       if (principal.kind === 'service') return fail('tool_not_usable', 'A service client cannot give a run tools');
       for (const scope of [SCOPES.mcpDiscover, SCOPES.mcpInvoke]) {
@@ -123,25 +173,42 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       }
       const pins: PinnedTool[] = [];
       for (const one of asked) {
-        const found = await resolveOne(principal, one, new Set(pins.map(({ alias }) => alias)));
+        const found = await resolveOne(principal, one, new Set(pins.map(({ alias }) => alias)), preview);
         if (!found.ok) return found;
         pins.push(found.value);
       }
       return { ok: true, value: pins };
     },
-    async seal(principal, pins) {
+    async seal(principal, pins, runId) {
       const requester: Requester = {
         clientId: principal.clientId,
         kind: principal.kind,
         ...(principal.grantId === undefined ? {} : { grantId: principal.grantId }),
         ...(principal.actors === undefined ? {} : { actors: principal.actors }),
       };
+      const tools = pins.map(({ alias, connectionId, tool, fingerprint, grantExpiresAt }) => ({
+        alias,
+        connectionId,
+        tool,
+        fingerprint,
+        grantExpiresAt,
+      }));
+      // Keep references out of the row. Bind the deadlines to this run and fail closed on a rollback
+      // to a gateway that cannot enforce them. Other runs keep their original format.
+      if (tools.some((pin) => pin.grantExpiresAt !== undefined)) {
+        const sealed = await ctx.vault.sealData(
+          { requester, tools },
+          { owner: principal.subject, connectionId: runId },
+          GRANTED_TOOLS,
+        );
+        return JSON.stringify({ v: 2, sealed } satisfies Kept);
+      }
       const kept: Kept = {
         v: 1,
         requester: JSON.stringify(
           await ctx.vault.sealData(requester, { owner: principal.subject, connectionId: BINDING }, PURPOSE),
         ),
-        tools: pins.map(({ alias, connectionId, tool, fingerprint }) => ({ alias, connectionId, tool, fingerprint })),
+        tools,
       };
       return JSON.stringify(kept);
     },
@@ -187,11 +254,20 @@ export async function callConnectedTool(
     if (!run?.connectedTools) return refusal('This run has no connected tools');
     const { owner } = run;
     const kept = JSON.parse(run.connectedTools) as Kept;
-    const requester = (await ctx.vault.openData(
-      JSON.parse(kept.requester) as EncryptedCredential,
-      { owner, connectionId: BINDING },
-      PURPOSE,
-    )) as Requester;
+    const { requester, tools } =
+      kept.v === 2
+        ? ((await ctx.vault.openData(kept.sealed, { owner, connectionId: runId }, GRANTED_TOOLS)) as {
+            requester: Requester;
+            tools: CallPin[];
+          })
+        : {
+            tools: kept.tools,
+            requester: (await ctx.vault.openData(
+              JSON.parse(kept.requester) as EncryptedCredential,
+              { owner, connectionId: BINDING },
+              PURPOSE,
+            )) as Requester,
+          };
     const principal: Principal = {
       ...requester,
       subject: owner,
@@ -222,9 +298,12 @@ export async function callConnectedTool(
     if (!(await store.mayWork(owner, run.clientId))) {
       return deny('stopped', 'The owner stopped this work. End now, and do not retry');
     }
-    const pin = kept.tools.find((one) => one.alias === alias);
+    const pin = tools.find((one) => one.alias === alias);
     if (!pin)
       return deny('unknown_tool', `This run has no tool "${alias.slice(0, 64)}". Only its aliases can be called`);
+    const { grantExpiresAt } = pin;
+    if (grantExpiresAt !== undefined && ctx.now() >= grantExpiresAt)
+      return deny('grant_expired', 'The API Vault grant for this tool expired. Do not retry');
     const connection = await ctx.connections.get(owner, pin.connectionId);
     if (!connection) return deny('server_not_found', 'The server of this tool is no longer connected');
     if (!(await store.countToolCall(owner, runId, CONTRACT_LIMITS.toolCalls))) {
@@ -236,7 +315,7 @@ export async function callConnectedTool(
       principal,
       { server: connection.name, tool: pin.tool, arguments: args, fingerprint: pin.fingerprint },
       detachedRequest(AbortSignal.timeout(REQUEST_CALL_TIMEOUT_MS)),
-      { unattended: { runId, assignmentId, connectionId: pin.connectionId, secrets }, newCall: true },
+      { unattended: { runId, assignmentId, connectionId: pin.connectionId, grantExpiresAt, secrets }, newCall: true },
     );
     const text = textOf(result);
     const whole = `${JSON.stringify(result)}\n${text}`;
