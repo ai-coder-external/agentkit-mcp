@@ -154,9 +154,11 @@ describe('deliver', () => {
     expect(github.pulls).toHaveLength(1);
     expect(github.pulls[0]).toMatchObject({ draft: true, base: 'main', head: BRANCH, title: 'Total is wrong' });
     expect(github.pulls[0]?.body.replace(wanted.patchSha256, '<sha256>')).toMatchInlineSnapshot(`
-      "AgentKit Swarm wrote this change. Review it before you merge it.
+      "AgentKit Swarm committed the patch, pushed the branch and opened this draft. Review the changes before merging.
 
       Closes #12
+
+      _The agent wrote its report before Swarm published this draft._
 
       ## Summary
 

@@ -180,6 +180,19 @@ describe('pull request text', () => {
     return pullRequestText({ ...deliverable(request({ 'a.txt': 'a\n' })), ...overrides });
   };
 
+  it.each([
+    'Not done: nothing was committed, pushed or merged, and no PR was opened manually; the changes are left in the workspace for the system-published draft PR.',
+    'I left the patch for Swarm to publish. I did not push it myself.',
+    'The requested manual release failed. No release PR was opened.',
+  ])('distinguishes the system delivery from the earlier report without hiding warnings: %s', (note) => {
+    const gap = 'The owner also requested a manual push to another branch. That failed.';
+    const { body } = text({ summary: `Adds an LRU cache.\n\n${note}`, evidence: ['32 checks passed'], gaps: [gap] });
+    expect(body).toMatch(/^AgentKit Swarm committed the patch, pushed the branch and opened this draft\./);
+    expect(body).toContain('_The agent wrote its report before Swarm published this draft._\n\n## Summary');
+    expect(body).toContain(`> Adds an LRU cache.\n> \n> ${note}`);
+    expect(body).toContain(`## Evidence\n\n- 32 checks passed\n\n## Gaps\n\n- ${gap}`);
+  });
+
   it('notifies nobody and closes only its own issue', () => {
     const { title, body } = text({
       title: 'Fix\nit @team, closes #1',

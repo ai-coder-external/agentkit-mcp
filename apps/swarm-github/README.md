@@ -159,6 +159,10 @@ connecting GitHub, but nobody has read the change yet: people review it in the d
 patch itself instead of asking the sandbox for files. So the saved artifact is the only source, and a
 delivery works when the container is long gone.
 
+The draft opens with the delivery outcome and identifies the agent’s report as written before
+publication ([#356](https://github.com/bestagentkits/agentkit-mcp/issues/356)). This keeps the
+timing clear while preserving warnings about separate delivery steps the owner requested.
+
 1. Check the patch against its checksum, and the paths and texts against the rules below. Refuse anything
    in it that Git would not write.
 2. Confirm the installation, repository, issue and base branch. Stop if a pull request exists already.
