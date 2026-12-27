@@ -169,6 +169,27 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
 
+## Private runs
+
+The gateway and runtime each need approval of the exact provider and model for private work.
+The runtime's `PRIVATE_MODELS` set is empty. Neither a provider key nor a caller option can add
+a model. The runtime checks at submission and again before each paid model call, including
+after a restart or wait. No real provider has been approved or tested for this profile.
+
+Private coding saves temporary patches for recovery and export. It never requests a native
+workspace snapshot or restores one. After workspace loss the agent can apply the last saved
+patch to its pinned commit. Processes, installed dependencies and unsaved edits can be lost.
+Purging reports snapshots as absent. Workspace and conversation deletion still require confirmation.
+
+The gateway requests deletion of runtime content once it stores the results. The owner has the
+agreed export window there (60 minutes by default). Cancellation skips export. If the gateway
+cannot reach this Worker, [the expiry alarm](#cleaning-up) remains the backstop. The ledger
+and audit metadata outlive content. Provider retention, backups, and anything published to GitHub
+remain subject to their own policies.
+
+To withdraw an approval, stop new private requests in the gateway, cancel affected runs and check
+deletion evidence before rolling back the runtime. The shipped runtime accepts no private requests.
+
 ## Live output
 
 The operation `output` shows what the commands of an assignment print, also while one runs. It takes the run, the

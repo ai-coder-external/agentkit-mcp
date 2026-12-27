@@ -1,4 +1,5 @@
 import { CONTRACT_LIMITS, swarmError } from '@agentkit-mcp/swarm';
+import { exampleAssignment } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { findArtifactForPrincipal, findOwnedArtifact } from '../../src/artifacts/artifact-store.js';
 import { ensureSchema } from '../../src/store/sql.js';
@@ -509,6 +510,15 @@ describe('Retention and privacy', () => {
     const asked = value(await h.service.start(agent(), task('key-1', PRIVATE), 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
     expect(asked.approval.dataHandling).toEqual(dataHandling);
+  });
+
+  it('explains recovery limits before a private coding run', async () => {
+    const h = await createFilesHarness();
+    const work = { profile: 'coding', repository: exampleAssignment('main').target };
+    const preview = async (privacy: string) =>
+      value(await h.service.preview(agent(), task('code', { ...work, privacy }))).dataHandling.notes.join(' ');
+    expect(await preview('private')).toContain('No workspace snapshots are taken. Recovery uses the last saved patch.');
+    expect(await preview('standard')).not.toContain('No workspace snapshots');
   });
 
   it('keeps what was approved when the operator changes the setting later', async () => {

@@ -24,6 +24,12 @@ export interface CatalogModel {
   offPeak: Prices;
 }
 
+/**
+ * Exact catalog entries reviewed for private work. Empty until the owner approves a provider
+ * and model for this use. The gateway has its own admission check. A key alone grants neither.
+ */
+export const PRIVATE_MODELS: ReadonlySet<CatalogModel> = new Set();
+
 const PEAK: Prices = { cachedInput: 6_000, input: 300_000, output: 1_200_000 };
 /** The output limit bounds what one request reserves. Reasoning counts as output. */
 const flash = { ...DEEPSEEK_MODELS['deepseek-flash'], maxTokens: 32_768 };
@@ -56,6 +62,7 @@ export function resolveModel(
   ref: RunRequest['model'],
   owner: string | undefined,
   env: Env,
+  privacy: RunRequest['privacy'] = 'standard',
 ): Result<{ entry: CatalogModel; apiKey: string }> {
   let entry: CatalogModel;
   let apiKey: string | undefined;
@@ -71,6 +78,9 @@ export function resolveModel(
     apiKey = env.OPENCODE_API_KEY;
   } else {
     return refuse('invalid_request', 'model: not in the catalog of this runtime');
+  }
+  if (privacy === 'private' && !PRIVATE_MODELS.has(entry)) {
+    return refuse('invalid_request', 'privacy: this model has no approval for private runs');
   }
   return apiKey
     ? { ok: true, entry, apiKey }

@@ -132,6 +132,9 @@ of the caller's own connected servers that only read, for example "check the ope
 - The runtime deletes its copies when the gateway asks, and on its own after the run expires; the run's id,
   state and amounts stay ([cleaning up](../apps/swarm-runtime/README.md#cleaning-up)). The sandbox removes its
   workspaces ([cleanup](../apps/swarm-sandbox/README.md#cleanup)).
+- [Private runs](../apps/swarm-runtime/README.md#private-runs) take no native workspace snapshots.
+  Recovery uses the last temporary patch. Completed results have the agreed export window and
+  cancelled runs keep no results. No private model has been approved yet.
 - No setting promises zero retention. Database backups, the model and search providers, visited sites and
   GitHub keep what their terms allow, and draft pull requests and branches stay on GitHub
   ([threat model, B26](threat-model.md#b26-agent-to-swarm-and-gateway-to-the-swarm-runtime)).

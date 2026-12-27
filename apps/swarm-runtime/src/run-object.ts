@@ -54,6 +54,8 @@ const MIN_LEASE_MS = 30_000;
 /** What can still be said about a run once its content is gone. */
 interface RunFacts {
   profile: RunRequest['profile'];
+  /** Absent on standard runs from before private work was supported. */
+  privacy?: RunRequest['privacy'];
   hadFiles: boolean;
   erased: boolean;
 }
@@ -141,7 +143,12 @@ export class SwarmRun extends DurableObject<Env> {
     if (result.ok && result.created) {
       const { kv } = this.ctx.storage;
       kv.put(EXPIRES_KEY, request.expiresAt);
-      kv.put(RUN_KEY, { profile: request.profile, hadFiles: false, erased: false } satisfies RunFacts);
+      kv.put(RUN_KEY, {
+        profile: request.profile,
+        privacy: request.privacy,
+        hadFiles: false,
+        erased: false,
+      } satisfies RunFacts);
       this.inputs.attach();
     }
     return result;
@@ -273,7 +280,7 @@ export class SwarmRun extends DurableObject<Env> {
       const hadWorkspace = run?.profile === 'coding' && attempts > 0;
       const areas = {
         workspace: area(hadWorkspace, isGone),
-        snapshots: area(hadWorkspace, isGone),
+        snapshots: area(hadWorkspace && run?.privacy !== 'private', isGone),
         files: area(hadFiles, true),
         history: area(run !== undefined, isGone),
       };
@@ -329,14 +336,14 @@ export class SwarmRun extends DurableObject<Env> {
 
   /** What this deployment cannot honour, said before anything starts. */
   private refusal(request: RunRequest): SwarmError | null {
-    const model = resolveModel(request.model, request.principal.owner, this.env);
+    const model = resolveModel(request.model, request.principal.owner, this.env, request.privacy);
     if (!model.ok) return model.error;
     if (!PRICE_VERSIONS.includes(request.budget.priceVersion)) {
       const message = `budget.priceVersion: this runtime charges by ${PRICE_VERSIONS.join(' or ')}`;
       return refuse('invalid_request', message).error;
     }
-    if (request.privacy === 'private') {
-      return refuse('invalid_request', 'privacy: no model of this runtime is approved for private runs').error;
+    if (request.privacy === 'private' && request.assignments.some(({ checkpoint }) => checkpoint?.snapshotId)) {
+      return refuse('checkpoint_invalid', 'A private run cannot restore a native snapshot').error;
     }
     if (request.profile === 'coding' && !this.env.SANDBOX) {
       return refuse('sandbox_unavailable', 'This runtime has no sandbox for coding runs').error;
@@ -393,6 +400,9 @@ export class SwarmRun extends DurableObject<Env> {
     return this.coordinator.heard(...args);
   }
   saveCheckpoint(...args: Parameters<SwarmCoordinator['saveCheckpoint']>) {
+    if (args[1].snapshotId && this.facts()?.privacy === 'private') {
+      return refuse('checkpoint_invalid', 'A private run cannot save a native snapshot');
+    }
     return this.coordinator.saveCheckpoint(...args);
   }
   requestApproval(...args: Parameters<SwarmCoordinator['requestApproval']>) {

@@ -27,6 +27,16 @@ describe('the model catalog', () => {
     expect(JSON.stringify(refused)).not.toContain('owner-1');
   });
 
+  it('denies private work on both providers even with keys and the right subscriber', () => {
+    const env = withEnv({ ...keys, SWARM_OPENCODE_OWNER: 'owner-1' });
+    for (const model of [go, flash]) {
+      expect(resolveModel(model, 'owner-1', env, 'private')).toMatchObject({
+        ok: false,
+        error: { code: 'invalid_request' },
+      });
+    }
+  });
+
   it('allows OpenCode Go to the person it is set up for, with its own key only', () => {
     // A secret typed into a terminal may end with a line break.
     const env = withEnv({ ...keys, SWARM_OPENCODE_OWNER: 'owner-1\n' });
