@@ -1024,7 +1024,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
   [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
   after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
-  and `swarm_control`. The run starts at once when it fits every limit; a person is asked on the
+  and `swarm_control`. With Tasks enabled, a client declaring the extension with both run and
+  read access gets the admitted job as a [task](adr/0014-durable-jobs-and-mcp-tasks.md#swarm-runs).
+  Other starts return a receipt. The run starts at once when it fits every limit; a person is asked on the
   console first only near a limit they set
   ([ADR 0059](adr/0059-swarm-starts-within-limits.md)). The run continues without the client. The owner
   can raise the limit of a run, stop everything at once, or stop one app and allow it again. Limits for

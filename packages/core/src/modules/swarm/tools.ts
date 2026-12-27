@@ -6,6 +6,8 @@ import type { Principal } from '../../auth/verifier.js';
 import type { SwarmResult } from '../../swarm/failure.js';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
 import { inputsFor } from '../../swarm/terms.js';
+import type { Job } from '../../tasks/job-store.js';
+import { clientDeclaresTasks, createTaskResult } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { guarded } from '../gateway/meta-shared.js';
 import { consumeToolCall } from '../gateway/rate-limit.js';
@@ -128,6 +130,7 @@ export function registerSwarmTools(
     load(): Promise<SwarmContext>;
     audit: AuditSink;
     reads: boolean;
+    task(id: string): Promise<Job | undefined>;
     runs: boolean;
     github: boolean;
     skills: boolean;
@@ -237,6 +240,20 @@ export function registerSwarmTools(
       (input, request) =>
         change(request, async ({ service }) => {
           const started = await service.start(principal, input, 'mcp');
+          // A negotiated task is the job already bound to this grant. An approval has no job yet.
+          if (started.ok && started.value.status === 'started' && deps.reads && clientDeclaresTasks(request)) {
+            const { run, message } = started.value;
+            const job = run.jobId && (await deps.task(run.jobId));
+            if (job) {
+              return {
+                ...createTaskResult(job),
+                // The SDK validates every reply against the advertised receipt schema, even a task.
+                content: [],
+                structuredContent: { status: 'started', run: { runId: run.runId, jobId: job.id } },
+                statusMessage: `${run.runId} — ${message}`,
+              };
+            }
+          }
           const waits = started.ok && started.value.status === 'approval_required';
           return answer(started, {
             next: waits
