@@ -21,6 +21,7 @@ import { SWARM_SKILL_FILES } from '../../src/skills/swarm-skill-files.js';
 import { PROBLEM_CODES, SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { inputsFor, PreviewInput, StartInput } from '../../src/swarm/terms.js';
+import type { WireTask } from '../../src/tasks/mcp-tasks.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
@@ -149,6 +150,8 @@ async function vocabulary(): Promise<Set<string>> {
   ];
   const known = new Set<string>([
     'swarm',
+    // A negotiated Tasks reply is part of the MCP extension, outside the REST and receipt schemas.
+    'statusMessage' satisfies keyof WireTask,
     ...EVENT_TYPES,
     ...SWARM_FAILURE_CODES,
     ...PROBLEM_CODES,
