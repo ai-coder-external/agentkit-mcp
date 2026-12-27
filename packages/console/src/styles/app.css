@@ -1423,6 +1423,21 @@ button.danger:hover:not(:disabled) {
   list-style: none;
 }
 
+.swarm-issues {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--ak-space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--ak-space-4);
+}
+
+.swarm-issue-link {
+  display: block;
+  padding-block: var(--ak-space-2);
+  overflow-wrap: anywhere;
+}
+
 /* Two columns where a card still has room for its text. */
 .swarm-tasks {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
