@@ -88,13 +88,26 @@ The runtime and the gateway can be updated in either order for these.
 
 `node scripts/swarm-tariff.mjs --env staging` lists, for each run started in the last 7 days (`--days`), what
 it cost, the [simulated price](adr/0049-swarm-execution-contracts.md) in USD and credits (100 credits for one
-dollar) and the gross margin. A run the runtime lost counts the rest of its limit as unknown cost, also without
-any report. Not listed: runs started before those days, and runs whose records the gateway has deleted
-([retention](configuration.md)). The total leaves out working runs, ended runs without a price and ended runs
-whose cost is not known, and says how many of each. A run marked reconciling can still change. `--local` reads
-the database of `wrangler dev` (`--persist-to` names its state directory). It needs your Cloudflare token for
-staging and only reads. Nobody is charged, and no page or tool shows a price or margin to an owner, because it
-could be read as a bill.
+dollar) and the gross margin. Use `--local` for the database of `wrangler dev` (`--persist-to` names
+its state directory). For staging the script needs a Cloudflare token. It only reads. Nobody is charged.
+Only the operator sees this simulation.
+
+The report compares the runtime's final cost with the simulated ledger. It checks that every entry belongs
+to the run's owner and price version, the sequence has no gaps and the hold balances after corrections.
+Retries of a hold must use the original price version. A runtime may report more than the cap or accept
+less than a raised hold. The excess above the cap falls to the platform and unused funds are released.
+
+Only reconciled runs with a known simulated price contribute to the total. The report explains exclusions.
+For an unfinished settlement, let the scheduled pass run and check again. If amounts still disagree, check
+the runtime result and ledger before drawing conclusions. A missing final report leaves the remaining
+budget uncertain. The report makes no corrections. It omits runs started before the selected days and
+records already deleted under [retention](configuration.md).
+
+Model tokens include a separate cached input count. Measured workspace failures and costs over the cap
+do not earn simulated revenue. Cancelling a run keeps its useful cost. Network, storage and Worker costs
+are unknown, so gross margin is an estimate. Without figures for fees, operations and support the fully
+loaded margin stays unknown. To roll back the report, use the previous script and its matching package
+version. No database change is needed.
 
 ## Skills
 
