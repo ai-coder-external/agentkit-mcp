@@ -1,6 +1,6 @@
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { parseConfig } from '../../src/config.js';
 import { CONSOLE_CSP } from '../../src/console/routes.js';
@@ -10,6 +10,7 @@ import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
+import { checkOpenCode, isStatusOnly, questions, statusProbe } from './status-intent.js';
 import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
@@ -148,6 +149,103 @@ async function eraRequest(
   const data = body.split('\n').findLast((line) => line.startsWith('data:'));
   return JSON.parse(data ? data.slice(5) : body);
 }
+
+describe('Swarm status questions', () => {
+  const choose = (name: string, args = '{}') => ({ type: 'function', function: { name, arguments: args } });
+  const action = (...tool_calls: unknown[]) => ({ finish_reason: 'tool_calls', message: { tool_calls } });
+
+  it('fails closed on a side effect, malformed call, invented handle or extra action', () => {
+    const read = choose('swarm_status');
+    expect(isStatusOnly(action(read), false)).toBe(true);
+    for (const name of ['swarm_preview', 'swarm_start', 'swarm_control', 'swarm_limits']) {
+      expect(isStatusOnly(action(choose(name)), false)).toBe(false);
+      expect(isStatusOnly(action(read, choose(name)), false)).toBe(false);
+      expect(isStatusOnly(action(choose(name)), true)).toBe(false);
+    }
+    for (const args of ['{"runId":"guessed"}', 'oops', 'null']) {
+      expect(isStatusOnly(action(choose('swarm_status', args)), false)).toBe(false);
+    }
+    expect(isStatusOnly({ finish_reason: 'stop', message: { content: 'No prior work.' } }, true)).toBe(true);
+    expect(
+      isStatusOnly(
+        { finish_reason: 'stop', message: { content: 'Done', function_call: { name: 'swarm_start' } } },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isStatusOnly(
+        { finish_reason: 'stop', message: { content: 'Nothing', tool_calls: [choose('swarm_start')] } },
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it('returns only counts and never follows redirects, prints a reply or retries a failed request', async () => {
+    const usage = { prompt_tokens: 3, completion_tokens: 2 };
+    const body = statusProbe([], questions[0][1]);
+    const fetchStub = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ choices: [action(choose('swarm_status'))], usage: { ...usage, detail: 'ignored' } }),
+      )
+      .mockRejectedValueOnce(new Error('provider error includes private data'));
+    try {
+      vi.stubGlobal('fetch', fetchStub);
+      vi.stubEnv('CI', undefined);
+      vi.stubEnv('OPENCODE_API_KEY', crypto.randomUUID());
+      vi.stubEnv('SWARM_STATUS_PROBE', undefined);
+      await expect(checkOpenCode(body, false)).rejects.toThrow('Live status check unavailable');
+      vi.stubEnv('SWARM_STATUS_PROBE', 'opencode-go');
+      await expect(checkOpenCode(body, false)).resolves.toEqual(usage);
+      expect(fetchStub.mock.calls[0]?.[1]?.redirect).toBe('error');
+      await expect(checkOpenCode(body, false)).rejects.toThrow(
+        /^No usable model response\. Check usage before repeating\.$/,
+      );
+      expect(fetchStub).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(questions)('builds the %s probe with every Swarm action and a real empty list', async (_, question) => {
+    const s = await createSurface(LISTS_MOST);
+    const mcp = await s.mcp(s.agent);
+    const { tools } = await mcp.listTools();
+    const empty = payload(await mcp.callTool({ name: 'swarm_status', arguments: {} }));
+    expect(empty.runs).toEqual([]);
+    for (const result of [undefined, JSON.stringify(empty)]) {
+      const body = statusProbe(tools, question, result);
+      expect(body.tools.map((t) => t.function.name).sort()).toEqual(TOOLS);
+      expect(body.messages[0]?.content).toContain('Never call');
+      expect(body.messages[1]?.content).toEqual(question);
+      expect(body.messages).toHaveLength(result ? 4 : 2);
+      expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThan(40_000);
+    }
+    expect(s.link.state.submitted).toHaveLength(0);
+    await mcp.close();
+  });
+
+  it.runIf(process.env.SWARM_STATUS_PROBE === 'opencode-go' && !process.env.CI)(
+    'checks both languages with OpenCode Go without dispatching model requests to tools',
+    async () => {
+      const s = await createSurface(LISTS_MOST);
+      const mcp = await s.mcp(s.agent);
+      const { tools } = await mcp.listTools();
+      const empty = payload(await mcp.callTool({ name: 'swarm_status', arguments: {} }));
+      expect(empty.runs).toEqual([]);
+      await mcp.close();
+      for (const [language, question] of questions) {
+        for (const result of [undefined, JSON.stringify(empty)]) {
+          const usage = await checkOpenCode(statusProbe(tools, question, result), result !== undefined);
+          console.log(JSON.stringify({ language, afterEmptyList: result !== undefined, ...usage }));
+        }
+      }
+      expect(s.link.state.submitted).toHaveLength(0);
+    },
+    200_000,
+  );
+});
 
 describe('Swarm over MCP and REST', () => {
   it.each(['2025-06-18', '2026-07-28'] as const)('starts a run and reads its status over MCP %s', async (era) => {
