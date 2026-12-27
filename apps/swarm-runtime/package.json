@@ -7,6 +7,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p test/docker/tsconfig.json && tsc -p test/benchmark/tsconfig.json",
     "test": "vitest run",
+    "test:idle": "vitest run --config vitest.idle.config.ts",
     "test:docker": "vitest run --config vitest.docker.config.ts",
     "benchmark": "vitest run --config vitest.benchmark.config.ts",
     "bundle": "wrangler deploy --dry-run --env staging"

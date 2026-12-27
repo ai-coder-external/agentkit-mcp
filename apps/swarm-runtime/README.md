@@ -370,6 +370,19 @@ in memory. It makes no provider call.
 | Web search and fetch                            | Untested live. Tested against a scripted provider and site |
 | A deployment, upgrade or rollback on Cloudflare | Deployed and upgraded on staging. Rollback is untested     |
 
+### Observe an idle agent
+
+Run `pnpm --filter @agentkit-mcp/swarm-runtime test:idle` from the repository root. Local workerd
+parks one scripted agent at an approval request. Two immediate reads establish that the test can
+recognize the same in-memory instance. The test then leaves the agent alone for 20 seconds without
+polling, streaming, or forcing an eviction.
+
+The test passes only if a fresh instance finds the same attempt, spend and event cursor unchanged,
+then finishes that attempt after approval. An instance that stays resident gives an inconclusive
+result and a nonzero exit. The JSON line reports the observed interval and whether the instance
+changed. This checks local eviction and recovery. It cannot establish Cloudflare billing, staging
+behavior or reconnects on a phone.
+
 ### Local demo
 
 `pnpm test:docker` runs this Worker together with the real sandbox Worker in `wrangler dev`, with real
