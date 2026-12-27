@@ -107,6 +107,7 @@ function StartRequest({
           ...(repository && !terms.tasks
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
+          ...(repository ? [['Base commit', repository.baseSha] as [string, string]] : []),
           [
             'Limit',
             `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}`,
@@ -119,6 +120,11 @@ function StartRequest({
           ['Asked by', approval.clientId],
         ]}
       />
+      {terms.acceptanceChecks ? (
+        <p class="meta">
+          <strong>Checks requested</strong> {terms.acceptanceChecks}
+        </p>
+      ) : null}
       {terms.tasks?.map(({ id, title, instructions }) =>
         instructions ? (
           <details key={id} class="swarm-more">

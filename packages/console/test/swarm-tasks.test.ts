@@ -161,6 +161,7 @@ describe('The tasks of a run in words', () => {
   it('drops the question of a task that ended, and keeps one it cannot place', () => {
     const ask = (seq: number, assignmentId: string | null) =>
       ({
+        version: 1,
         seq,
         type: 'approval.requested',
         assignmentId,
@@ -331,7 +332,7 @@ describe('The tasks of a run in words', () => {
 
   it('keeps the move of a task out of its output, also once the task has started', () => {
     const event = (seq: number, assignmentId: string, attemptId: string | null, text: string | null) =>
-      ({ seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId }) as SwarmEvent;
+      ({ version: 1, seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId }) as SwarmEvent;
     const moved = event(1, 'b', null, 'Moved before "Task a"');
     expect(outputOf([moved], 'b')).toBe('');
     const started = [
@@ -345,7 +346,7 @@ describe('The tasks of a run in words', () => {
 
   it('keeps the latest code changes of each task apart', () => {
     const event = (seq: number, assignmentId: string, text: string) =>
-      ({ seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId: null }) as SwarmEvent;
+      ({ version: 1, seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId: null }) as SwarmEvent;
     const diff = (line: string) => `\`\`\`diff\n+${line}\n\`\`\``;
     const events = [event(1, 'a', diff('one')), event(2, 'b', diff('two')), event(3, 'a', diff('three'))];
     expect(latestDiffs([...events, event(4, 'b', 'No diff')])).toEqual([

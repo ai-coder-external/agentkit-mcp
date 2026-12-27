@@ -5,7 +5,7 @@
 // - the selected environment must route exactly its own host, so a copy-paste mistake in
 //   wrangler.jsonc cannot publish one environment's build on the other's domain;
 // - production refuses to run while its D1 database_id is still the all-zero placeholder;
-// - SWARM_ENABLED and SWARM_GITHUB_ENABLED must be spelled and combined as lib/swarm-guard.mjs allows, and
+// - Swarm feature flags must be spelled and combined as lib/swarm-guard.mjs allows, and
 //   with Swarm on, its service bindings and the secret SWARM_RUNTIME_KEY must exist, because the gateway
 //   would otherwise refuse to start and stop answering altogether.
 //

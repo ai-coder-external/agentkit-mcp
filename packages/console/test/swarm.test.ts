@@ -63,6 +63,7 @@ import {
 } from '../src/app/swarm.js';
 
 const event = (seq: number, type: SwarmEvent['type'], more: Partial<SwarmEvent> = {}): SwarmEvent => ({
+  version: 1,
   seq,
   at: seq * 1_000,
   type,

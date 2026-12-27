@@ -1036,6 +1036,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
   cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - Each event from `swarm_events` or `GET /api/v1/swarm/runs/{runId}/events` carries `version: 1`,
+    the format the gateway returns even for earlier runs. Older gateways omit it and use the same format.
+    Use `seq` for the order within a run and pass the page's `nextAfter` as `after` to resume.
   - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
     reference; `artifact_get` and its short-lived link hand them out. Uploads made with the artifact
@@ -1071,6 +1074,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     in; agents get no address. It is unreviewed code, so the page warns before opening. It closes when the
     agent finishes, waits or publishes, and when the run is paused, cancelled or stopped
     ([ADR 0069](adr/0069-live-preview-isolation.md)).
+  - For coding, the preview and approval show `terms.acceptanceChecks`. By default each agent making a change
+    is asked to build, lint, check types, run relevant tests and inspect the diff. Give specific directions
+    in `instructions`. The checks share the space for instructions with those directions and the quoted issue.
+    Look at the agent's report for what passed, failed or was skipped and why.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run

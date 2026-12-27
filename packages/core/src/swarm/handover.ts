@@ -22,7 +22,7 @@ import {
   taskInstructions,
   titleOf,
 } from './team.js';
-import { MAIN_ID, type SwarmTerms, type TeamTask, type TermsFile, type WorkInput } from './terms.js';
+import { CODING_CHECKS, MAIN_ID, type SwarmTerms, type TeamTask, type TermsFile, type WorkInput } from './terms.js';
 
 /** What a request works on, checked and complete. */
 export interface Handover {
@@ -111,10 +111,15 @@ const savedNote = (saved: Saved | undefined) =>
 export function createHandover({ store, content, github, current, issuesPerRun, priceVersion }: HandoverDeps) {
   /** What the named work of one agent is. Without GitHub connections a caller gives the whole target itself. */
   async function resolve(owner: string, input: WorkInput): Promise<SwarmResult<ResolvedWork>> {
-    if (github) return github.resolve(owner, input);
     const { repository = null } = input;
+    // Add the checks before quoting, so only issue text can be cut. Earlier approvals keep their saved instructions.
+    const instructions = (input.instructions ?? input.goal) + (repository ? `\n\n${CODING_CHECKS}` : '');
+    if (instructions.length > CONTRACT_LIMITS.instructionChars) {
+      return fail('invalid_request', 'The instructions leave no room for the coding checks. Shorten them');
+    }
+    if (github) return github.resolve(owner, { ...input, instructions });
     if (repository && !('provider' in repository)) return fail('invalid_request', 'The repository is incomplete');
-    return ok({ instructions: input.instructions ?? input.goal, repository, installationId: null, userId: null });
+    return ok({ instructions, repository, installationId: null, userId: null });
   }
 
   /** Drafts earlier runs opened for these issues, so that nobody pays for the same work twice unasked. */

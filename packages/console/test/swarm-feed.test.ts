@@ -14,6 +14,7 @@ import {
 } from '../src/app/swarm-feed.js';
 
 const event = (seq: number): SwarmEvent => ({
+  version: 1,
   seq,
   at: seq,
   type: 'activity',

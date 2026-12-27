@@ -219,7 +219,8 @@ balance there.
    was saved is kept; to go on, ask for a new run with a higher limit.
 3. Your agent asks you first only when a run would pass a limit you set, or when little of the day
    or month is left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
-   its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
+   its time limit and its privacy. For code, **Base commit** shows the exact starting point and **Checks requested**
+   shows what each agent should verify. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
    approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
 4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
    result. **What it needs from you** comes first: answer a request, or raise the limit of the run to

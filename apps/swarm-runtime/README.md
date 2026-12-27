@@ -109,6 +109,10 @@ Reading a page is free. The gateway uses the price list that counts searches onl
 that search is configured, so either can be deployed first. What is sent and what the result files hold:
 [ADR 0071](../../docs/adr/0071-research-runs-search-and-read-the-web.md).
 
+For linked research tasks, the next agent sees a short excerpt of each reported disagreement list and
+missing evidence list before the findings, even if it never opens a file. The runtime checks citations
+first. The summary marks cuts and the full lists stay in `report.md` when stored.
+
 ## Money
 
 Each model request is reserved at the peak price and the largest possible answer before it is sent,

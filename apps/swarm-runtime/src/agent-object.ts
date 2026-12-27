@@ -35,7 +35,7 @@ import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost } from './tools.js';
 import { createWebTools, type WebTools } from './web/agent-tools.js';
 import { type WebProvider, webProvider } from './web/provider.js';
-import { researchResult } from './web/report.js';
+import { excerptOf, researchResult } from './web/report.js';
 import { type Bought, buyTime, meterOf, START_AHEAD_MS, settleTime } from './workspace-time.js';
 
 type Outcome =
@@ -1261,7 +1261,7 @@ export class SwarmAgent extends DurableObject<Env> {
     if (!listed.ok) return outcome; // Another attempt took over; `finish` will say so.
     const { result } = outcome;
     const ended = result.status === 'failed' ? `The agent did not finish: ${result.error.message}.` : null;
-    const { summary, note, report, sources } = researchResult(
+    const { summary, caveats, note, report, sources } = researchResult(
       {
         summary: result.summary ?? ended ?? '',
         contradictions: outcome.contradictions ?? [],
@@ -1282,10 +1282,12 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     if (result.summary === undefined && result.status === 'failed') return outcome;
     const lost = isKept ? '' : 'report.md and sources.json could not be stored.';
-    const told = [lost, note].filter(Boolean).join(' ').slice(0, NOTE_CHARS);
+    const told = excerptOf([lost, note].filter(Boolean).join(' '), NOTE_CHARS);
     const room = CONTRACT_LIMITS.summaryChars - (told ? told.length + 2 : 0);
     const mark = isKept ? '\n[cut; report.md has all]' : '\n[cut]';
-    const cut = summary.length > room ? `${summary.slice(0, room - mark.length)}${mark}` : summary;
+    // The next assignment receives only a prefix before it chooses whether to read the report.
+    const handoff = caveats ? `${caveats}\n\nFindings: ${summary}` : summary;
+    const cut = excerptOf(handoff, room, mark);
     return { ...outcome, result: { ...result, summary: told ? `${cut}\n\n${told}` : cut } };
   }
 
@@ -2213,7 +2215,7 @@ function resultText(
 ): string {
   return [
     `${title} (${assignmentId}): ${state}${reason ? `. ${reason}` : ''}`,
-    summary && `Summary: ${summary.slice(0, summaryChars)}${summary.length > summaryChars ? ' [cut]' : ''}`,
+    summary && `Summary: ${excerptOf(summary, summaryChars)}`,
     ...files.map(({ id, kind, bytes }) => `File: ${kind} ${id} (${bytes} bytes)`),
     ...links.map((link) => `Draft pull request: ${link}`),
   ]

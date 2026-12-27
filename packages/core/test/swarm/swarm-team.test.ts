@@ -170,12 +170,32 @@ describe('one request for several issues', () => {
       limits: { maxConcurrent: 1 },
     });
     expect(sent).not.toHaveProperty('closing');
-    expect(sent?.assignments[0]?.instructions).toMatch(/^Clear the backlog\n\nGitHub issue #12 of acme\/app, quoted\./);
+    expect(sent?.assignments[0]?.instructions).toMatch(
+      /^Clear the backlog\n\n.*run relevant tests.*\n\nGitHub issue #12 of acme\/app, quoted\./,
+    );
     expect((sent?.deadlineAt ?? 0) - (sent?.createdAt ?? 0)).toBe(2 * HOUR);
     for (const field of ['plan', 'overlaps', 'reviewStartsAt', 'message']) expect(run).not.toHaveProperty(field);
     // Both forms are one request.
     const again = value(await h.service.start(agent(), today, 'mcp'));
     expect(again).toMatchObject({ status: 'started', replayed: true, run: { runId: run.runId } });
+  });
+
+  it('asks each coding agent for the checks shown, once, while keeping the owner’s directions and review separate', async () => {
+    const h = await harness([{ do: 'hang' }]);
+    const input = issues('checks', [12, 13], { instructions: 'Run only the login test' });
+    const { terms } = value(await h.service.preview(agent(), input));
+    const checks = terms.acceptanceChecks;
+    if (!checks) throw new Error('Expected coding checks');
+    expect(checks).toContain('Unless the owner asks otherwise');
+    await h.run(input);
+    const [sent] = h.link.state.submitted;
+    expect(sent?.assignments).toHaveLength(3);
+    for (const { instructions } of sent?.assignments.slice(0, 2) ?? []) {
+      expect(instructions).toMatch(/^Run only the login test/);
+      expect(instructions.split(checks)).toHaveLength(2);
+      expect(instructions).toContain(`${checks}\n\nGitHub issue`);
+    }
+    expect(sent?.assignments.at(-1)?.instructions).not.toContain(checks);
   });
 
   it('starts later issues after the ones they name, whatever the order of the list', async () => {
