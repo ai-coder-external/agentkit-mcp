@@ -258,9 +258,12 @@ describe('Swarm over MCP and REST', () => {
     const status = payload(await second.callTool({ name: 'swarm_status', arguments: { runId } }));
     expect(status).toMatchObject({ state: 'completed', finished: true });
     const page = payload(await second.callTool({ name: 'swarm_events', arguments: { runId, limit: 2 } }));
-    expect(page.events.map((event: { seq: number }) => event.seq)).toEqual([1, 2]);
+    expect(page.events).toMatchObject([
+      { version: 1, seq: 1 },
+      { version: 1, seq: 2 },
+    ]);
     const rest = await s.api('GET', `/swarm/runs/${runId}/events?after=${page.nextAfter}`, s.agent);
-    expect(rest.json.events[0].seq).toBe(3);
+    expect(rest.json.events[0]).toMatchObject({ version: 1, seq: 3 });
     const result = payload(await second.callTool({ name: 'swarm_result', arguments: { runId } }));
     expect(result.assignments[0].summary).toBe('Three sources agree.');
     expect((await s.api('GET', '/swarm/runs', s.owner)).json.runs).toHaveLength(1);

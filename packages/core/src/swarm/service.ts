@@ -296,11 +296,13 @@ export interface ControlsView {
   /** Apps that cannot start runs, latest first. */
   stoppedApps: { clientId: string; stoppedAt: number }[];
 }
+/** Format returned by the gateway, including for events stored by earlier runtimes. */
+export const SWARM_EVENT_VERSION = 1;
 export interface EventsView {
   runId: string;
   state: GatewayRunState;
   finished: boolean;
-  events: SwarmEvent[];
+  events: (SwarmEvent & { version: typeof SWARM_EVENT_VERSION })[];
   /** Pass it as `after` to continue, also after a lost connection. */
   nextAfter: number;
   lastSeq: number;
@@ -943,7 +945,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         nextAfter = event.seq;
         if (assignmentId !== undefined && event.assignmentId !== assignmentId) continue;
         if (types !== undefined && !types.includes(event.type)) continue;
-        events.push(event);
+        events.push({ ...event, version: SWARM_EVENT_VERSION });
         if (events.length === limit) break;
       }
       if (events.length === limit || nextAfter >= lastSeq || answer.events.length === 0) break;

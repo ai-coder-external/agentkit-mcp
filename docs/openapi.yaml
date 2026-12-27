@@ -30921,6 +30921,10 @@ components:
                     - type: number
                     - type: boolean
                     - type: "null"
+              version:
+                type: number
+                const: 1
+                description: "Event format returned by the gateway, including on replay"
             required:
               - seq
               - at
@@ -30929,6 +30933,7 @@ components:
               - attemptId
               - text
               - data
+              - version
             additionalProperties: false
         nextAfter:
           type: integer

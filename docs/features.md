@@ -1036,6 +1036,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
   cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - Each event from `swarm_events` or `GET /api/v1/swarm/runs/{runId}/events` carries `version: 1`,
+    the format the gateway returns even for earlier runs. Older gateways omit it and use the same format.
+    Use `seq` for the order within a run and pass the page's `nextAfter` as `after` to resume.
   - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
     reference; `artifact_get` and its short-lived link hand them out. Uploads made with the artifact

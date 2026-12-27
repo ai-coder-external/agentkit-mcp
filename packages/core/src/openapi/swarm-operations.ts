@@ -38,6 +38,7 @@ import type {
   RunView,
   StartView,
 } from '../swarm/service.js';
+import { SWARM_EVENT_VERSION } from '../swarm/service.js';
 import { usd } from '../swarm/spend-limits.js';
 import { DOCUMENTED_INPUTS } from '../swarm/terms.js';
 import { TRIGGER_KINDS } from '../swarm/triggers/github-delivery.js';
@@ -277,7 +278,12 @@ const SwarmEventPage = z.object({
   runId: z.string(),
   state,
   finished: z.boolean(),
-  events: z.array(SwarmEventSchema.extend({ type: z.enum(EVENT_TYPES) })),
+  events: z.array(
+    SwarmEventSchema.extend({
+      type: z.enum(EVENT_TYPES),
+      version: z.literal(SWARM_EVENT_VERSION).describe('Event format returned by the gateway, including on replay'),
+    }),
+  ),
   nextAfter: count().describe('Pass it as `after` to continue, also after a lost connection'),
   lastSeq: count(),
 }) satisfies z.ZodType<EventsView>;
