@@ -22,7 +22,7 @@ export interface IncomingFeature {
   issues: readonly number[];
 }
 
-interface PrimaryFeature extends FeatureGroup {
+export interface PrimaryFeature extends FeatureGroup {
   id: string;
   icon: 'book' | 'plug' | 'api' | 'robot';
 }
