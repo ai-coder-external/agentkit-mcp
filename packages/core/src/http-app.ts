@@ -700,10 +700,17 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   app.get('/', async (c) => {
     c.header('Vary', 'Accept');
     if (prefersHtml(c.req.header('accept'))) {
+      // The URL is the only language preference. Ambiguous or unknown choices keep English.
+      const requested = c.req.queries('lang');
+      const lang = requested?.length === 1 && requested[0] === 'vi' ? 'vi' : 'en';
       return c.html(
-        renderLandingPage({ mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled }),
+        renderLandingPage(
+          { mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled },
+          lang,
+        ),
         200,
         {
+          'Content-Language': lang,
           'Content-Security-Policy': await landingContentSecurityPolicy(),
           'Cache-Control': 'private, max-age=300, no-transform',
           'X-Content-Type-Options': 'nosniff',
