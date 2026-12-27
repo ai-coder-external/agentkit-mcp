@@ -1,5 +1,5 @@
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { parseConfig } from '../../src/config.js';
@@ -23,6 +23,7 @@ const LISTS_MOST = {
   SWARM_GITHUB_ENABLED: 'true',
   SWARM_ISSUES_PER_RUN: '10',
   SWARM_TOOLS_ENABLED: 'true',
+  SWARM_SKILLS_ENABLED: 'true',
   ARTIFACTS_ENABLED: 'true',
   MCP_FILE_TRANSFER_ENABLED: 'true',
   MCP_TASKS_ENABLED: 'true',
@@ -37,11 +38,15 @@ const LISTS_MOST = {
 const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 
-async function createSurface(settings: Record<string, string> = SWARM_ON, preset = APPROVED_PRESET) {
+async function createSurface(
+  settings: Record<string, string> = SWARM_ON,
+  preset = APPROVED_PRESET,
+  steps: readonly ScriptStep[] = FINISH,
+) {
   let ahead = 0;
   const now = () => Date.now() + ahead;
   const sample = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
-  const script = settings.ARTIFACTS_ENABLED ? [{ do: 'artifact', artifact: sample } as const, ...FINISH] : FINISH;
+  const script = settings.ARTIFACTS_ENABLED ? [{ do: 'artifact', artifact: sample } as const, ...steps] : steps;
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
   const files = settings.ARTIFACTS_ENABLED === 'true';
   const outputs = new MemoryArtifactStore();
@@ -112,7 +117,89 @@ async function taskCall(s: Awaited<ReturnType<typeof createSurface>>, token: str
   return JSON.parse(data ? data.slice(5) : text);
 }
 
+type Surface = Awaited<ReturnType<typeof createSurface>>;
+
+/** One request as a client of that protocol era sends it, without what the SDK client would choose. */
+async function eraRequest(
+  s: Surface,
+  era: '2025-06-18' | '2026-07-28',
+  method: string,
+  params: Record<string, unknown> & { name?: string },
+) {
+  const isModern = era === '2026-07-28';
+  const meta = {
+    'io.modelcontextprotocol/protocolVersion': era,
+    'io.modelcontextprotocol/clientCapabilities': {},
+  };
+  const request = rpc(method, isModern ? { ...params, _meta: meta } : params);
+  const res = await s.fetchApp(RESOURCE, {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${s.agent}`,
+      // The first request of the older era has no version header yet.
+      ...(method === 'initialize' ? {} : { 'mcp-protocol-version': era }),
+      ...(isModern ? { 'mcp-method': method, ...(params.name ? { 'mcp-name': params.name } : {}) } : {}),
+    },
+  });
+  const body = await res.text();
+  const data = body.split('\n').findLast((line) => line.startsWith('data:'));
+  return JSON.parse(data ? data.slice(5) : body);
+}
+
 describe('Swarm over MCP and REST', () => {
+  it.each(['2025-06-18', '2026-07-28'] as const)('starts a run and reads its status over MCP %s', async (era) => {
+    const s = await createSurface();
+    if (era === '2025-06-18') {
+      const hello = await eraRequest(s, era, 'initialize', {
+        protocolVersion: era,
+        capabilities: {},
+        clientInfo: { name: 'older-client', version: '1.0.0' },
+      });
+      expect(hello.result.protocolVersion).toBe(era);
+    }
+    const call = async (name: string, args: Record<string, unknown>) =>
+      payload((await eraRequest(s, era, 'tools/call', { name, arguments: args })).result);
+    const begun = await call('swarm_start', WORK);
+    expect(begun).toMatchObject({ status: 'started', replayed: false });
+    const { runId } = begun.run;
+    await s.later();
+    expect(await call('swarm_status', { runId })).toMatchObject({ runId, state: 'completed', finished: true });
+    expect(s.link.state.submitted).toHaveLength(1);
+  });
+
+  it('gives a reader that is far behind every event in pages of a bounded size', async () => {
+    const written = 3 * SWARM_LIMITS.eventsPageMax + 7;
+    const said = Array.from({ length: written }, (_, n) => ({ do: 'say', text: `step ${n}` }) as const);
+    const s = await createSurface(SWARM_ON, APPROVED_PRESET, [...said, ...FINISH]);
+    const runId = await s.started();
+    await s.later();
+    const path = `/swarm/runs/${runId}/events`;
+    const client = await s.mcp(s.agent);
+    const read = async (args: Record<string, unknown>) =>
+      payload(await client.callTool({ name: 'swarm_events', arguments: { runId, ...args } }));
+
+    expect((await s.api('GET', path, s.agent)).json.events).toHaveLength(SWARM_LIMITS.eventsPageDefault);
+    expect((await read({})).events).toHaveLength(SWARM_LIMITS.eventsPageDefault);
+    const over = SWARM_LIMITS.eventsPageMax + 1;
+    expect((await s.api('GET', `${path}?limit=${over}`, s.agent)).status).toBe(400);
+    expect((await client.callTool({ name: 'swarm_events', arguments: { runId, limit: over } })).isError).toBe(true);
+
+    const events: { seq: number; text: string | null }[] = [];
+    let after = 0;
+    let lastSeq = 0;
+    do {
+      const page = await read({ after, limit: SWARM_LIMITS.eventsPageMax });
+      expect(page.events.length).toBeGreaterThan(0);
+      expect(page.events.length).toBeLessThanOrEqual(SWARM_LIMITS.eventsPageMax);
+      events.push(...page.events);
+      after = page.nextAfter;
+      lastSeq = page.lastSeq;
+    } while (after < lastSeq);
+    expect(events.map(({ seq }) => seq)).toEqual(Array.from({ length: lastSeq }, (_, n) => n + 1));
+    expect(events.filter(({ text }) => text?.startsWith('step '))).toHaveLength(written);
+  });
+
   it('lets a token that may only read a run follow its task but not cancel it', async () => {
     const s = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
     const runId = await s.started();
@@ -222,7 +309,9 @@ describe('Swarm over MCP and REST', () => {
     expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThanOrEqual(LISTING_TOKENS - LISTING_ROOM);
     // No fixed default: without an amount, the limits decide.
     for (const name of ['swarm_preview', 'swarm_start']) {
-      const schema = swarm.find((tool) => tool.name === name)?.inputSchema.properties?.capMicros;
+      const fields = swarm.find((tool) => tool.name === name)?.inputSchema.properties;
+      expect(fields, name).toMatchObject({ skills: { type: 'array' }, tools: { type: 'array' } });
+      const schema = fields?.capMicros;
       expect(schema, name).not.toHaveProperty('default');
       expect(schema, name).toMatchObject({
         description: expect.stringMatching(/Left out: what their limits leave, or no limit/),

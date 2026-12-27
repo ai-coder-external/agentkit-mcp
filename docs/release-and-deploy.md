@@ -94,8 +94,14 @@ refuses the change while a binding or one of the secrets is missing, and refuses
 to the console again afterwards.
 
 **Turn off.** Cancel the running runs in the console first: turning Swarm off hides them, but the runtime
-works on until their deadline or cap. Then remove `SWARM_ENABLED` and `SWARM_GITHUB_ENABLED`, never only the first, and deploy the gateway. If the console
-does not answer, use "Stop everything" in the [runtime's README](../apps/swarm-runtime/README.md#operate-it),
+works on until their deadline or cap. Remove the following settings together in one gateway deploy.
+Leaving any of them enabled without its parent prevents startup.
+
+- `SWARM_GITHUB_TRIGGERS_ENABLED`, `SWARM_CI_FIX_ENABLED` and `SWARM_GITHUB_ENABLED`
+- `SWARM_PREVIEW_DOMAIN`, `SWARM_SKILLS_ENABLED`, `SWARM_TOOLS_ENABLED` and `SWARM_ENABLED`
+
+If the console does not answer, use "Stop everything" in the
+[runtime's README](../apps/swarm-runtime/README.md#operate-it),
 with `--env staging`.
 
 **Status comments.** The gateway binds the GitHub Worker's `GitHubStatus` entrypoint, so run

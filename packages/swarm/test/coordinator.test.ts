@@ -2250,6 +2250,53 @@ describe('questions between linked assignments', () => {
     };
   };
 
+  it.each(['reply', 'unanswered'] as const)(
+    'resumes Pi 17 after asking Pi 4 about billing cadence (%s)',
+    async (wake) => {
+      const t = setup([HANG]);
+      // The two agents work together on the same invoice. Only their joint result waits for both.
+      await t.start({
+        assignments: [
+          exampleAssignment('pi-17'),
+          exampleAssignment('pi-4'),
+          exampleAssignment('invoice', ['pi-17', 'pi-4']),
+        ],
+        limits: { ...LIMITS, maxConcurrent: 2, attemptLeaseMs: 120_000 },
+      });
+      const question = {
+        id: 'cadence',
+        kind: 'question',
+        to: 'pi-4',
+        text: 'How often do we bill?',
+        minutes: 1,
+      } as const;
+      const asker = t.ref(0);
+      const recipient = t.ref(1);
+      expect(code(t.runtime.sendMessage(asker, question))).toBe('ok');
+      expect(code(t.runtime.park(asker, { for: 'reply', questionId: question.id }))).toBe('ok');
+      expect(t.runtime.heartbeat(recipient, 0)).toMatchObject({ messages: [{ from: 'pi-17', text: question.text }] });
+      await t.pass(MINUTE - 1);
+      expect(view(await t.run(), 'pi-17').state).toBe('sleeping');
+      if (wake === 'reply') {
+        const reply = { id: 'monthly', kind: 'reply', answers: question.id, to: null, text: 'Monthly' } as const;
+        expect(code(t.runtime.sendMessage(recipient, reply))).toBe('ok');
+        await t.settle();
+      } else {
+        await t.pass(1);
+      }
+      expect(t.executor.dispatched).toHaveLength(3);
+      expect(t.executor.dispatched.at(-1)).toMatchObject({
+        assignment: { id: 'pi-17' },
+        attemptId: asker.attemptId,
+        wake,
+      });
+      expect(view(await t.run(), 'pi-17').state).toBe('running');
+      const resumed = t.runtime.heartbeat(t.ref(2), 0);
+      if (!resumed.ok) throw new Error(resumed.error.code);
+      expect(resumed.messages ?? []).toMatchObject(wake === 'reply' ? [{ from: 'pi-4', text: 'Monthly' }] : []);
+    },
+  );
+
   it('wakes the one that asked with the reply, which goes to it alone', async () => {
     const t = await asking();
     const spent = (await t.run()).spend;
@@ -2977,6 +3024,26 @@ describe('token and tool call limits of a run', () => {
     expect(code(t.runtime.beginCall(of(t, 'a'), { callId: 'a1', kind: 'model', worstMicros: 10 }))).toBe('ok');
     expect(code(t.runtime.countToolCall(of(t, 'a'), 'x'))).toBe('ok');
     expect(await t.run()).not.toHaveProperty('counts');
+  });
+});
+
+describe('a reader of events that is far behind', () => {
+  it('gets all of them after its cursor, never more in one answer than the contract allows', async () => {
+    const written = 2 * CONTRACT_LIMITS.eventsPerPage + 5;
+    const t = setup([...Array.from({ length: written }, (_, n): ScriptStep => ({ do: 'say', text: `${n}` })), DONE]);
+    await t.start();
+    const seen: number[] = [];
+    let lastSeq = 0;
+    do {
+      const after = seen.at(-1) ?? 0;
+      const page = await t.runtime.events(OWNER, RUN_ID, { after, limit: Number.MAX_SAFE_INTEGER });
+      if (!page.ok) throw new Error(page.error.code);
+      lastSeq = page.lastSeq;
+      expect(page.events.length).toBe(Math.min(CONTRACT_LIMITS.eventsPerPage, lastSeq - after));
+      seen.push(...page.events.map(({ seq }) => seq));
+    } while (seen.length < lastSeq);
+    expect(lastSeq).toBeGreaterThan(written);
+    expect(seen).toEqual(Array.from({ length: lastSeq }, (_, n) => n + 1));
   });
 });
 

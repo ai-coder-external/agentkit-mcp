@@ -1,8 +1,9 @@
 # ADR 0072: A run fixes failing checks of its own draft
 
 Status: accepted on 2026-12-25. It extends [ADR 0049](0049-swarm-execution-contracts.md).
-`SWARM_CI_FIX_ENABLED` is on in staging and off in production. The loop is not yet proven against GitHub
-itself. On 2026-12-26 the owner asked for the right to be on by default, so no one has to connect GitHub
+`SWARM_CI_FIX_ENABLED` is on in staging and off in production. The loop ran against GitHub on staging on
+2026-12-26: the first commit failed its check, the run pushed one fix and the check passed
+([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)). On 2026-12-26 the owner asked for the right to be on by default, so no one has to connect GitHub
 again or save a rule again to get it.
 
 ## Context
