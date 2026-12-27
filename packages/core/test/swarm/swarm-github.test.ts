@@ -281,6 +281,49 @@ describe('runs on a named repository', () => {
 
   const rights = (h: Awaited<ReturnType<typeof createHarness>>) => h.link.state.submitted.at(-1)?.capabilities;
 
+  it('needs a current runtime and a fresh connection grant to act on reviews, even when CI fixes are on', async () => {
+    const h = await createHarness();
+    const fixing = h.fixing();
+    const consent = { updatesDraft: true, reviewFeedback: true };
+    expect(code(await fixing.connectGitHub(owner(), consent))).toBe('coding_unavailable');
+    h.link.runtime.web = async () => ({ ok: true, search: null, reviewFeedback: true });
+    expect(value(await fixing.github(owner())).reviewFeedback).toBe(true);
+    expect(code(await fixing.connectGitHub(owner(), { ...consent, updatesDraft: false }))).toBe('coding_unavailable');
+    await h.connect(101, 'user-1', fixing, { updatesDraft: true });
+    expect(value(await fixing.preview(agent(), coding())).terms.reviewFeedback).toBeUndefined();
+    const started = value(await fixing.start(agent(), coding(), 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
+    await h.later();
+    value(await fixing.status(agent(), started.run.runId));
+    expect(h.link.state.submitted[0]?.github?.reviewFeedback).toBeUndefined();
+    expect((await h.connect(101, 'user-1', fixing, consent)).account?.reviewFeedback).toBe(true);
+    const next = coding('review-2');
+    const shown = value(await fixing.preview(agent(), next));
+    expect(shown.terms.reviewFeedback).toBe(true);
+    expect(JSON.stringify(shown.dataHandling)).toContain('reviewer with push access');
+    expect(value(await fixing.preview(agent(), next, true)).terms.reviewFeedback).toBeUndefined();
+    value(await fixing.start(agent(), next, 'mcp'));
+    expect(h.link.state.submitted.at(-1)?.github?.reviewFeedback).toBe(true);
+    expect(h.link.state.submitted[0]?.github?.reviewFeedback).toBeUndefined();
+    h.link.runtime.web = async () => ({ ok: true, search: null });
+    expect(value(await fixing.preview(agent(), coding('review-3'))).terms.reviewFeedback).toBeUndefined();
+  });
+
+  it('expires an approved review request after the person reconnects without review access', async () => {
+    const h = await createHarness();
+    const fixing = h.fixing();
+    h.link.runtime.web = async () => ({ ok: true, search: null, reviewFeedback: true });
+    await h.connect(101, 'user-1', fixing, { reviewFeedback: true });
+    await h.asking(agent());
+    const asked = value(await fixing.start(agent(), coding(), 'mcp'));
+    if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
+    expect(asked.approval.terms.reviewFeedback).toBe(true);
+    value(await fixing.decideApproval(owner(), asked.approval.approvalId, 'approved'));
+    await h.connect(101, 'user-1', fixing, { updatesDraft: true });
+    expect(code(await fixing.start(agent(), coding(), 'mcp'))).toBe('approval_expired');
+    expect(h.link.state.submitted).toHaveLength(0);
+  });
+
   it('gives an unasked run the fixes unless the connection declined them, until it connects again', async () => {
     const h = await createHarness();
     const fixing = h.fixing();

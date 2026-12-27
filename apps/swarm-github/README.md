@@ -55,7 +55,7 @@ if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
 | `deliver`   | Publishes the patch as one commit, one branch and one draft pull request. Safe to repeat |
 | `update`    | Adds one commit to the branch of an open draft, without force. Safe to repeat            |
 | `reconcile` | Only looks: is there `nothing`, a `branch`, or a `delivered` pull request?               |
-| `inspect`   | State of a delivered pull request and its checks                                         |
+| `inspect`   | Draft state, checks and, when requested, the latest eligible review                      |
 
 Failures are values with a `reason`, an `error` with a code and `retryable`, and `retryAt` for a rate
 limit. `branch` names a branch that `deliver` left without a pull request. `offerPatch` says that the saved
@@ -179,6 +179,24 @@ the whole change against the base again, with the head and patch that the caller
 rules apply. It goes on top of that head only while the pull request is an open draft, and a head that
 holds anything else is left alone. `inspect` given the person and the base commit reads nothing for someone
 who may no longer push, and marks checks that no change would fix.
+
+### Requested changes
+
+When `inspect` includes `reviews`, the caller also names the publisher, run, assignment, repository,
+opening patch and current commit. The Worker checks push permission and matches the open draft by
+number, branch, head, base branch and hidden marker. It reads reviews using the App's existing
+Pull requests read access. A call without `reviews` reads no reviewer text.
+
+The Worker returns the latest **Changes requested** for that commit by a person who can still push.
+A later approval or dismissal by that person supersedes the request. Inline comments must belong to
+that review, person and commit. Replies and diff hunks stay out. The Worker checks for known secrets
+before cutting the text to 4,000 characters. It returns no feedback on a match, an incomplete or full
+page (100 entries), or if no eligible reviewer has push access.
+
+The [runtime](../swarm-runtime/README.md) treats the text as untrusted data. A review fix names the
+same draft and review in `update`. The Worker confirms both again before pushing to that branch.
+A digest of the full feedback catches edits to the review or inline comments under the same id. It
+never marks a thread resolved. This flow has been tested against a simulated GitHub API only.
 
 ## Security
 

@@ -55,6 +55,8 @@ export interface Repository {
 export interface CallOptions {
   body?: unknown;
   raw?: boolean;
+  /** A partial review list could hide a superseding approval. Never follow a link from a response. */
+  singlePage?: boolean;
   /** For an address outside the REST API, which knows other media types. */
   accept?: string;
   /** What a status means for this request. Null returns null instead of failing. */
@@ -262,7 +264,7 @@ export class GitHub {
     authorization: string | null,
     method: string,
     path: string,
-    { body, raw, accept, on = {} }: CallOptions,
+    { body, raw, accept, singlePage, on = {} }: CallOptions,
     unauthorized: FailureReason = 'installation_revoked',
     // biome-ignore lint/suspicious/noExplicitAny: see `call`.
   ): Promise<any> {
@@ -294,6 +296,7 @@ export class GitHub {
     const answer = parse(content);
     if (response.ok) {
       if (answer === null || typeof answer !== 'object') throw new Failure('unavailable');
+      if (singlePage && response.headers.has('link')) return null;
       return answer;
     }
     const message = String((answer as { message?: unknown } | null)?.message ?? '');

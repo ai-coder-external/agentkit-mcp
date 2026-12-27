@@ -5,6 +5,8 @@ import { useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
 const FIXES = 'When the checks of such a draft fail, your agents may push up to two further commits to it.';
+const REVIEWS =
+  'A reviewer with push access can request changes on the current draft. The agent may send that review to the model and push fixes within the same two attempts and spending limit while the run is active.';
 /** For a connection made while the page did not say that yet. */
 const NOT_YET = `Connect again to allow one more thing. ${FIXES} Until then they do that only in a run you approve after reading so, or for a trigger rule saved with it.`;
 
@@ -52,7 +54,12 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
     await change.run('Connect GitHub', async () => {
       // Every page that offers this button says what the fixes are, while the gateway makes them.
       const fixes = github.result?.ok && github.result.data.fixesChecks;
-      const answer = await client.post('POST /swarm/github/connect', {}, fixes ? { updatesDraft: true } : {});
+      const reviews = github.result?.ok && github.result.data.reviewFeedback;
+      const answer = await client.post(
+        'POST /swarm/github/connect',
+        {},
+        fixes ? { updatesDraft: true, ...(reviews && { reviewFeedback: true }) } : {},
+      );
       if (!answer.ok) return answer;
       url = answer.data.url;
       return { ...answer, data: 'Opening GitHub…' };
@@ -82,7 +89,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
           <p role="status">GitHub was not connected. You can try again whenever you like.</p>
         ) : null}
         <Resource state={github} now={now} label="your GitHub connection">
-          {({ available, account, fixesChecks }) => {
+          {({ available, account, fixesChecks, reviewFeedback }) => {
             if (account) {
               return (
                 <>
@@ -91,11 +98,15 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                     agents can only work on repositories this account can push to, and open draft pull requests there
                     without asking you again: one for each issue you name, up to ten in one request.
                     {fixesChecks && account.updatesDraft ? ` ${FIXES}` : ''}
+                    {reviewFeedback && account.reviewFeedback ? ` ${REVIEWS}` : ''}
                   </p>
                   {fixesChecks && !account.updatesDraft ? <p>{NOT_YET}</p> : null}
+                  {reviewFeedback && !account.reviewFeedback ? (
+                    <p>Connect again to allow review fixes. {REVIEWS}</p>
+                  ) : null}
                   <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
-                    {fixesChecks && !account.updatesDraft ? (
+                    {(fixesChecks && !account.updatesDraft) || (reviewFeedback && !account.reviewFeedback) ? (
                       <button type="button" class="primary" disabled={busy || !available} onClick={connect}>
                         Connect again and allow fixes
                       </button>
@@ -124,8 +135,8 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                 <p>
                   By connecting, you allow them to open draft pull requests in those repositories without asking you
                   again: one for each issue you name, so one request may open up to ten. Everyone who can read a
-                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''} Nothing is merged, and you can disconnect
-                  at any time.
+                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''}
+                  {reviewFeedback ? ` ${REVIEWS}` : ''} Nothing is merged, and you can disconnect at any time.
                 </p>
                 <button type="button" class="primary" disabled={busy} onClick={connect}>
                   Connect GitHub

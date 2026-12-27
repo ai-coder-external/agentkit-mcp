@@ -283,7 +283,7 @@ export const laterLines = (later: readonly number[] | undefined, isIssues: boole
 
 type PlanFacts = Pick<
   SwarmTerms,
-  'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts' | 'later' | 'maxTokens' | 'maxToolCalls'
+  'capMicros' | 'maxDurationMs' | 'capabilities' | 'reviewFeedback' | 'drafts' | 'later' | 'maxTokens' | 'maxToolCalls'
 > & {
   tasks: (Pick<TeamTask, 'id' | 'number' | 'issue' | 'title' | 'after' | 'saved'> &
     Partial<Pick<TeamTask, 'instructions'>>)[];
@@ -340,6 +340,8 @@ export function planLines(facts: PlanFacts): string[] {
       `When checks of a draft fail, its agent may push further commits to it, ${CI_FIX_ROUNDS} times at most and within the same limit.`,
     );
   }
+  if (facts.reviewFeedback)
+    lines.push('The same attempts also cover changes requested by a reviewer with push access on that draft.');
   const counted = countLines(facts);
   lines.push(
     ...draftLines(drafts),
@@ -377,6 +379,7 @@ export function planOfRun(request: RunRequest, now: readonly { id: string }[] = 
     capMicros: request.budget.capMicros,
     maxDurationMs: request.deadlineAt - request.createdAt,
     capabilities: request.capabilities,
+    ...(request.github?.reviewFeedback && { reviewFeedback: true as const }),
     ...request.limits,
   });
 }

@@ -35,6 +35,7 @@ import {
   type UpdateRequest,
   UpdateRequestSchema,
 } from './protocol.js';
+import { latestReview } from './reviews.js';
 
 const AUTHOR = { name: 'AgentKit Swarm', email: 'noreply@agentkit.best' };
 
@@ -103,12 +104,14 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const request = checked(UpdateRequestSchema, input);
       const { target, installationId, patch, previousHead } = request;
       const changes = await checkedChanges(patch, request.patchSha256);
-      const message = commitMessage('Fix failing checks', request);
+      const message = commitMessage(request.review ? 'Address requested changes' : 'Fix failing checks', request);
       const branch = branchName(request);
 
       const access = await Access.open(this.github, installationId, target.repositoryId);
-      const opened = await access.findPullRequest(branch, { ...request, patchSha256: request.openedPatchSha256 });
-      if (!opened) throw new Failure('pull_request_missing');
+      const original = { ...request, patchSha256: request.openedPatchSha256 };
+      const opened = await access.findPullRequest(branch, original);
+      if (!opened || (request.review && opened.number !== request.review.pullRequest))
+        throw new Failure('pull_request_missing');
       const head = await access.branchHead(branch);
       if (!head) throw new Failure('pull_request_closed');
       const base = await access.read(`/git/commits/${target.baseSha}`, { 404: 'base_moved' });
@@ -121,7 +124,16 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         if (!own) throw new Failure('delivery_conflict');
         return { headSha: head, changed: true };
       }
-      await access.checkDraft(opened.number);
+      const checkDraft = async () => {
+        const draft = await access.checkDraft(opened.number);
+        if (!request.review) return;
+        const current = await access.review(draft, opened.number, previousHead, original);
+        if (current?.id !== request.review.id || current.sha256 !== request.review.sha256) {
+          throw new Failure('delivery_conflict', 'The requested review is no longer current or could not be confirmed');
+        }
+      };
+      if (request.review) await access.checkPerson(request.userId);
+      await checkDraft();
       const previous = await access.read(`/git/commits/${previousHead}`);
       if (!isCommitOf(previous.message, { ...request, patchSha256: request.previousPatchSha256 })) {
         throw new Failure('delivery_conflict');
@@ -129,7 +141,8 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       if (previous.tree.sha === plan.tree) return { headSha: previousHead, changed: false };
       const commit = await writeCommit(access, base, plan, { parent: previousHead, message });
       await access.confirmPublishing(request.userId, mayPublish);
-      await access.checkDraft(opened.number);
+      await checkDraft();
+      if (request.review) await access.confirmPublishing(request.userId, mayPublish);
       await access.advanceBranch(branch, commit);
       return { headSha: commit, changed: true };
     });
@@ -159,6 +172,9 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         throw new Failure('pull_request_missing');
       }
       const pullRequest = access.describe(found);
+      const review = request.reviews
+        ? await access.review(found, number, request.reviews.headSha, { ...request.reviews, installationId })
+        : undefined;
       const commit = `/commits/${pullRequest.headSha}`;
       const page = `per_page=${DELIVERY_LIMITS.checks}`;
       const [runs, statuses] = await Promise.all([
@@ -210,7 +226,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
           return detail ? { ...check, detail } : check;
         }),
       );
-      return { pullRequest, ci: ci as typeof ci, checks };
+      return { pullRequest, ci: ci as typeof ci, checks, ...(review && { review }) };
     });
   }
 }
@@ -271,6 +287,41 @@ class Access {
     }
   }
 
+  /** A request to change an open draft must belong to the branch and the patch this run published. */
+  async review(
+    pull: {
+      number: number;
+      state: string;
+      merged_at: string | null;
+      draft: boolean;
+      head: { ref: string; sha: string; repo: { id: number } | null };
+      base: { ref: string };
+      body: string | null;
+    },
+    number: number,
+    head: string,
+    opened: ReconcileRequest,
+  ) {
+    if (
+      pull.number !== number ||
+      pull.state !== 'open' ||
+      pull.merged_at ||
+      pull.draft !== true ||
+      pull.head?.repo?.id !== opened.target.repositoryId ||
+      pull.head.ref !== branchName(opened) ||
+      pull.head.sha !== head ||
+      pull.base?.ref !== opened.target.baseBranch ||
+      !pull.body?.includes(`<!-- ${marker(opened)} -->`)
+    )
+      throw new Failure('pull_request_missing');
+    return latestReview(
+      number,
+      head,
+      (path) => this.request('read', 'GET', path, { singlePage: true }),
+      async (userId) => !!(await this.github.collaborator(this.installationId, this.repository, userId)),
+    );
+  }
+
   /**
    * Asks as well whether the person may still push here and whether the caller still wants this. Comes
    * before every write that others can see, because storing the objects of a large change takes minutes.
@@ -327,9 +378,10 @@ class Access {
   }
 
   /** Only an open draft takes further commits: once a person took it over, it is theirs. */
-  async checkDraft(number: number): Promise<void> {
+  async checkDraft(number: number) {
     const pull = await this.read(`/pulls/${number}`, { 404: 'pull_request_missing' });
     if (pull.state !== 'open' || pull.draft !== true) throw new Failure('pull_request_closed');
+    return pull;
   }
 
   /** Moves the branch forward. Without `force` GitHub refuses when anything else got there first. */

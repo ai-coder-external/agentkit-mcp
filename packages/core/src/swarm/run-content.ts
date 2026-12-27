@@ -901,7 +901,7 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
             {
               name: 'GitHub',
               sees: publishes
-                ? `The finished change and ${draftOf(terms)} and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them${terms.capabilities.includes('repo.update_draft') ? `. ${CI_FIX_SENTENCE}` : ''}`
+                ? `The finished change and ${draftOf(terms)} and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them${terms.capabilities.includes('repo.update_draft') ? `. ${CI_FIX_SENTENCE}` : ''}${terms.reviewFeedback ? '. The same two attempts also cover changes requested by a reviewer with push access. Their review text goes to the AI model' : ''}`
                 : `Access to ${repository}`,
             },
           ]

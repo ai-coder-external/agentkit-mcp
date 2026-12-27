@@ -100,7 +100,14 @@ const RESPONSES = {
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
   output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
   messages: z.union([RunMessagesSchema.extend({ ok: z.literal(true) }), failure]),
-  web: z.union([z.object({ ok: z.literal(true), search: z.string().min(1).max(64).nullable() }), failure]),
+  web: z.union([
+    z.object({
+      ok: z.literal(true),
+      search: z.string().min(1).max(64).nullable(),
+      reviewFeedback: z.literal(true).optional(),
+    }),
+    failure,
+  ]),
   preview: z.union([z.object({ ok: z.literal(true), entry: PreviewEntrySchema.nullable() }), failure]),
 };
 

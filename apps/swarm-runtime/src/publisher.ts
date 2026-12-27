@@ -48,8 +48,8 @@ export type Published =
   /** Something about the checks of the draft that the result should say. */
   | { state: 'published'; url: string; note: string }
   | { state: 'later'; until: number }
-  /** Checks of the draft failed: the agent may change the work and end it again. */
-  | { state: 'fix'; url: string; round: number; checks: CheckResult[] };
+  /** A check failed or a reviewer requested changes. Both share the same round. */
+  | { state: 'fix'; url: string; round: number; checks: CheckResult[]; review?: string };
 
 /** What became of the checks of an open draft. */
 interface Follow {
@@ -62,8 +62,10 @@ interface Follow {
   /** Since when the checks of `head` are waited for, and when they are looked at next. */
   since: number;
   until: number;
-  /** A fix is asked of the agent, for these checks. */
+  /** A fix is asked of the agent. Empty for review feedback alone. */
   failing: CheckResult[] | null;
+  /** Keep the id and digest, never the text. Recheck both on a retry and before pushing. */
+  review?: { id: number; sha256: string } | null;
   /** A push that may have left, so that a repeat sends exactly the same. */
   push: { patch: ArtifactRef; by: AttemptRef; tries: number; unclear?: boolean } | null;
   /** Set once nothing more happens; `note` is what the result says about it. */
@@ -345,7 +347,7 @@ export class Publisher {
     const later = (until: number): Result<Published> => ({ ok: true, state: 'later', until });
     const end = (note: string | null): Result<Published> => {
       this.storage.transactionSync(() => {
-        this.follows(assignmentId, { done: { note }, failing: null, push: null });
+        this.follows(assignmentId, { done: { note }, failing: null, review: null, push: null });
         this.record(ref, delivery, ci.url, 'done', note);
       });
       return answer(note);
@@ -361,27 +363,54 @@ export class Publisher {
     }
     // Written on every step: an attempt that was replaced while GitHub answered could not tell the run that
     // it follows these checks, and without that a cancel or the time would take the finished work along.
-    const under = ci.push?.unclear
-      ? UNCLEAR_PUSH
-      : ci.failing
-        ? `Checks of the draft fail (${named(ci.failing)}) and were not fixed.`
-        : NOT_FOLLOWED;
+    const reviews = terms.mayUpdate && terms.github.reviewFeedback === true;
+    if (ci.review && !reviews) return end('This run cannot act on a review of the draft.');
+    const under = ci.push?.unclear ? unclearPush(ci) : ci.failing ? unfinished(ci.failing, ci.review) : NOT_FOLLOWED;
     this.record(ref, delivery, ci.url, ci.push || ci.failing ? 'fixing' : 'waiting', under);
     if (ci.push) return this.push(ref, terms, delivery, ci.push, end);
     if (ci.failing) {
       const failed = named(ci.failing);
-      if (work.unfixed) return end(`Checks of the draft fail (${failed}) and were not fixed: ${work.unfixed}`);
-      if (Date.now() >= stopBy) return end(`Checks of the draft fail (${failed}). There was no time left to fix them.`);
+      if (work.unfixed)
+        return end(
+          ci.review
+            ? `${under} ${work.unfixed}`
+            : `Checks of the draft fail (${failed}) and were not fixed: ${work.unfixed}`,
+        );
+      if (Date.now() >= stopBy)
+        return end(
+          ci.review
+            ? `${under} There was no time left.`
+            : `Checks of the draft fail (${failed}). There was no time left to fix them.`,
+        );
       // Anything but the end of this very fix gets the agent the task again, so half a change is never pushed.
       if (work.fixedRound !== ci.rounds) {
         // Handed to the agent again, perhaps much later, so the person's access is asked about again.
-        const seen = await this.inspect(delivery, ci);
+        const seen = await this.inspect(delivery, ci, !!ci.review);
+        if (ci.review) {
+          if (
+            !seen?.ok ||
+            seen.review?.id !== ci.review.id ||
+            seen.review.sha256 !== ci.review.sha256 ||
+            seen.pullRequest.headSha !== ci.head
+          ) {
+            return end('The review of this draft could no longer be confirmed. The draft was left alone.');
+          }
+          return {
+            ok: true,
+            state: 'fix',
+            url: ci.url,
+            round: ci.rounds,
+            checks: ci.failing,
+            review: seen.review.text,
+          };
+        }
         if (seen && !seen.ok && seen.reason === 'person_not_allowed') {
           return end(`Checks of the draft fail (${failed}) and were not fixed: ${seen.error.message}.`);
         }
         return { ok: true, state: 'fix', url: ci.url, round: ci.rounds, checks: ci.failing };
       }
       if (!work.patch || work.patch.sha256 === ci.patchSha256) {
+        if (ci.review) return end('A reviewer requested changes. The agent changed nothing further.');
         return end(`Checks of the draft still fail (${failed}). The agent changed nothing further.`);
       }
       const push = { patch: work.patch, by: refOf(ref), tries: 0 };
@@ -389,7 +418,7 @@ export class Publisher {
       return this.push(ref, terms, delivery, push, end);
     }
     if (ci.until > Date.now() && ci.until < stopBy) return later(ci.until);
-    const seen = await this.inspect(delivery, ci);
+    const seen = await this.inspect(delivery, ci, reviews);
     if (!seen) return end(null);
     const { pollMs, graceMs, waitMs } = this.timing();
     const waited = Date.now() - ci.since;
@@ -414,30 +443,32 @@ export class Publisher {
     const failed = checks.filter(({ outcome }) => outcome === 'failed');
     const failing = failed.filter(({ unfixable }) => !unfixable);
     const isRunning = checks.some(({ outcome }) => outcome === 'pending');
-    if (state === 'failed' && !(isRunning && waited < waitMs)) {
-      if (failing.length === 0 && failed.length > 0) {
+    const review = reviews && seen.review?.sha256 && seen.review;
+    if (review || (state === 'failed' && !(isRunning && waited < waitMs))) {
+      if (!review && failing.length === 0 && failed.length > 0) {
         const why = 'they were cancelled, wait for an approval, or failed before this change too';
         const note = `Checks of the draft fail (${named(failed)}), which no change here would fix: ${why}.`;
         return waited < graceMs ? again(note) : end(note);
       }
       if (ci.rounds >= CI_FIX_ROUNDS) {
+        if (review) return end(`A reviewer requested more changes after ${ci.rounds} fixes. Check the draft yourself.`);
         return end(
           `Checks of the draft still fail (${named(failing)}) after ${ci.rounds} fixes. Look at them yourself.`,
         );
       }
-      if (Date.now() >= stopBy) return end(`Checks of the draft fail (${named(failing)}). There was no time left.`);
-      const round = ci.rounds + 1;
-      this.storage.transactionSync(() => {
-        this.follows(assignmentId, { rounds: round, failing, until: 0 });
-        this.record(
-          ref,
-          delivery,
-          ci.url,
-          'fixing',
-          `Checks of the draft fail (${named(failing)}) and were not fixed.`,
+      if (Date.now() >= stopBy)
+        return end(
+          review
+            ? 'A reviewer requested changes. There was no time left.'
+            : `Checks of the draft fail (${named(failing)}). There was no time left.`,
         );
+      const round = ci.rounds + 1;
+      const signature = review ? { id: review.id, sha256: review.sha256 } : null;
+      this.storage.transactionSync(() => {
+        this.follows(assignmentId, { rounds: round, failing, review: signature, until: 0 });
+        this.record(ref, delivery, ci.url, 'fixing', unfinished(failing, signature));
       });
-      return { ok: true, state: 'fix', url: ci.url, round, checks: failing };
+      return { ok: true, state: 'fix', url: ci.url, round, checks: failing, ...(review && { review: review.text }) };
     }
     // Checks take a moment to appear, and more may follow the first ones.
     if (waited < graceMs && (state === 'none' || state === 'passed')) return again('');
@@ -458,7 +489,8 @@ export class Publisher {
     const stopBy = terms.workEndsAt - RESERVE_MS;
     // A call that was never answered may have put the fix on the branch, whatever is found out later.
     const wasUnclear = push.unclear === true;
-    const giveUp = (note: string) => end(wasUnclear ? UNCLEAR_PUSH : note);
+    const giveUp = (note: string) => end(wasUnclear ? unclearPush(ci) : note);
+    const fix = ci.review ? 'the requested change' : 'the fix for the failing checks';
     const service = this.service();
     if (!service) return giveUp('This Swarm runtime is no longer connected to GitHub, so the fix was not pushed.');
     const content = await this.content.get(push.patch.id, push.patch.sha256);
@@ -474,7 +506,7 @@ export class Publisher {
     if (!grant.ok) {
       if (grant.error.code === 'limit_reached') {
         const until = Date.now() + this.waitMs();
-        if (until >= stopBy) return giveUp('There was no time left to push the fix for the failing checks.');
+        if (until >= stopBy) return giveUp(`There was no time left to push ${fix}.`);
         return { ok: true, state: 'later', until };
       }
       return { ok: false, error: grant.error };
@@ -483,7 +515,7 @@ export class Publisher {
     const by = grant.effect === 'proceed' ? refOf(ref) : push.by;
     this.storage.transactionSync(() => {
       this.follows(assignmentId, { push: { ...push, by, unclear: true } });
-      this.record(ref, delivery, ci.url, 'fixing', UNCLEAR_PUSH);
+      this.record(ref, delivery, ci.url, 'fixing', unclearPush(ci));
     });
     const { request } = delivery;
     const sent = await createGitHubDelivery(service).update(
@@ -494,6 +526,7 @@ export class Publisher {
         openedPatchSha256: request.patchSha256,
         previousHead: ci.head,
         previousPatchSha256: ci.patchSha256,
+        ...(ci.review && { review: { ...ci.review, pullRequest: ci.number } }),
       },
       () => this.coordinator.authorize(ref, UPDATE).ok,
     );
@@ -504,11 +537,22 @@ export class Publisher {
         this.coordinator.settleEffect(by, key, outcome);
         if (sent.changed) {
           const next = { head: sent.headSha, patchSha256: push.patch.sha256, since: Date.now() };
-          this.follows(assignmentId, { ...next, failing: null, push: null, until: Date.now() + this.timing().pollMs });
+          this.follows(assignmentId, {
+            ...next,
+            failing: null,
+            review: null,
+            push: null,
+            until: Date.now() + this.timing().pollMs,
+          });
           this.record(ref, delivery, ci.url, 'waiting', NOT_FOLLOWED);
         }
       });
-      if (!sent.changed) return end('Checks of the draft still fail. The fix changed nothing in the draft.');
+      if (!sent.changed)
+        return end(
+          ci.review
+            ? 'The requested change made no difference to the draft.'
+            : 'Checks of the draft still fail. The fix changed nothing in the draft.',
+        );
       const until = Date.now() + this.timing().pollMs;
       if (until >= stopBy) return end('The fix was pushed to the draft. There was no time left to see its checks.');
       return { ok: true, state: 'later', until };
@@ -523,11 +567,16 @@ export class Publisher {
       return { ok: true, state: 'later', until };
     }
     this.coordinator.settleEffect(by, key, { status: isUnclear ? 'unknown' : 'absent' });
-    return end(isUnclear ? UNCLEAR_PUSH : `The fix for the failing checks was not pushed: ${sent.error.message}.`);
+    if (isUnclear) return end(unclearPush(ci));
+    return end(
+      ci.review
+        ? `The requested change was not pushed. ${sent.error.message}.`
+        : `The fix for the failing checks was not pushed: ${sent.error.message}.`,
+    );
   }
 
   /** What GitHub says about the draft, or null when this runtime cannot ask. */
-  private inspect({ request }: StoredDelivery, { number }: Follow) {
+  private inspect({ request }: StoredDelivery, { number, head }: Follow, reviews: boolean) {
     const service = this.service();
     if (!service) return null;
     const { installationId, userId, target } = request;
@@ -537,6 +586,15 @@ export class Publisher {
       pullRequest: number,
       userId,
       baseSha: target.baseSha,
+      ...(reviews && {
+        reviews: {
+          runId: request.runId,
+          assignmentId: request.assignmentId,
+          target,
+          headSha: head,
+          patchSha256: request.patchSha256,
+        },
+      }),
     });
   }
 
@@ -731,6 +789,16 @@ function told({ request }: StoredDelivery, url: string, note: string | null): st
   const open = `The draft pull request is open at ${url}.`;
   const summary = request.summary.slice(0, CONTRACT_LIMITS.summaryChars - NOTE_CHARS);
   return `${summary}\n\n${note ? `${open} ${note}`.slice(0, NOTE_CHARS - 2) : open}`;
+}
+
+function unfinished(checks: CheckResult[], review: Follow['review']): string {
+  return review
+    ? 'The reviewer’s requested changes were not pushed.'
+    : `Checks of the draft fail (${named(checks)}) and were not fixed.`;
+}
+
+function unclearPush(ci: Follow): string {
+  return ci.review ? 'It is unclear whether the requested change was pushed. Look at the draft.' : UNCLEAR_PUSH;
 }
 
 /** Names of checks come from the repository, so they are cut. */

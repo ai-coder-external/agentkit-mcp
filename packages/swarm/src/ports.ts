@@ -49,6 +49,8 @@ export interface SwarmRuntime {
 export interface WebAccess {
   /** The name of the configured search provider; null when searching and reading pages are off. */
   search: string | null;
+  /** Supports acting on current GitHub reviews. Absent on a runtime from before that grant. */
+  reviewFeedback?: true | undefined;
 }
 
 /** The person's side of the preview that an agent started. */

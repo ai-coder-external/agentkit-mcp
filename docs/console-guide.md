@@ -300,6 +300,14 @@ what stays (the cost and your approval), and cannot be undone. The page then sho
 is gone here and where the agents ran. A copy that is not confirmed gone is shown as such, with the
 time it expires by itself.
 
+### Review changes on a Swarm draft
+
+When the GitHub connection page offers review fixes, connecting lets a coding agent send review text
+to its model and update its own draft while the run is following checks. A reviewer needs push access
+and must request changes on the current commit. CI fixes and review fixes share two attempts and
+the same spending limit. Existing connections need to reconnect for review fixes. Cancel a running
+job to stop further work. The agent cannot mark the draft ready or merge it.
+
 ## What to do when something is unavailable
 
 - **Locked page:** sign in with the scope named by the page. Do not add `mcp:invoke` to a browser

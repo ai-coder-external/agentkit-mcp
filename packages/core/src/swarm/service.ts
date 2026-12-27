@@ -673,6 +673,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     }
     if (!github || !terms.repository) return ok({ terms });
     if (installationId === null) return fail('approval_expired', 'The approval can no longer be used');
+    if (terms.reviewFeedback && !(await github.view(owner)).account?.reviewFeedback) {
+      return fail('approval_expired', 'Reconnect GitHub and approve the new terms before using review feedback');
+    }
     const confirmed = await github.confirm(owner, { repository: terms.repository, installationId });
     if (!confirmed.ok) return confirmed;
     const { repository, userId } = confirmed.value;
@@ -833,13 +836,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ ...terms, files });
   }
 
-  /**
-   * What a run that nobody approves may hold: further commits to its draft unless the GitHub connection
-   * declined them.
-   */
-  async function offeredUnasked(owner: string): Promise<Offered> {
+  /** An old connection, approval or trigger rule cannot silently acquire review access. */
+  async function forConnection(owner: string, web: WebNow, asks: boolean): Promise<Offered> {
     if (!offered.ciFix || !github) return offered;
-    return { ...offered, ciFix: await github.consentsToUpdates(owner) };
+    const { account } = await github.view(owner);
+    return {
+      ...offered,
+      ciFix: asks || account?.updatesDraft === true,
+      reviewFeedback: !!web?.ok && web.reviewFeedback === true && account?.reviewFeedback === true,
+    };
   }
 
   const repositoryRefusal = (amount: number) =>
@@ -1068,6 +1073,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
     if (
+      (approval.terms.reviewFeedback && (!web?.ok || !web.reviewFeedback)) ||
       !presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun, offered))
     ) {
       return fail(
@@ -1132,7 +1138,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
-      const allowed = plan.value.asks || forRule ? offered : await offeredUnasked(viewer.owner);
+      const allowed =
+        forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
       const chosen = await withSkills(
         principal,
         input,
@@ -1301,9 +1308,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             // A person who is asked reads the terms. Without that, only what the rule or the connection recorded.
             const allowed = unattended
               ? { ...offered, ciFix: offered.ciFix && unattended.updatesDraft }
-              : plan.value.asks
-                ? offered
-                : await offeredUnasked(owner);
+              : input.repository
+                ? await forConnection(owner, web, !!plan.value.asks)
+                : offered;
             ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
             if (!ready.ok) return ready;
             const chosen = await withSkills(principal, input, ready.value.terms, !unattended);
@@ -1886,17 +1893,27 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in viewer) return refused(principal, 'github.read', viewer);
       if (!github) return notFound('connection');
       // So that the page says what a connection allows on this gateway.
-      return ok({ ...(await github.view(viewer.owner)), ...(offered.ciFix && { fixesChecks: true as const }) });
+      const web = offered.ciFix ? await webNow() : null;
+      return ok({
+        ...(await github.view(viewer.owner)),
+        ...(offered.ciFix && { fixesChecks: true as const }),
+        ...(web?.ok && web.reviewFeedback && { reviewFeedback: true as const }),
+      });
     },
 
     async connectGitHub(
       principal: Principal | undefined,
       /** False connects without letting unasked runs push further commits to their drafts. */
-      input: { updatesDraft?: boolean | undefined } = {},
+      input: { updatesDraft?: boolean | undefined; reviewFeedback?: boolean | undefined } = {},
     ): Promise<SwarmResult<{ url: string }>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.connect', viewer);
-      return github ? github.begin(viewer.owner, input.updatesDraft !== false) : notFound('connection');
+      if (!github) return notFound('connection');
+      if (input.reviewFeedback) {
+        const web = offered.ciFix && input.updatesDraft !== false ? await webNow() : null;
+        if (!web?.ok || !web.reviewFeedback) return fail('coding_unavailable', 'Review updates are not available');
+      }
+      return github.begin(viewer.owner, input.updatesDraft !== false, input.reviewFeedback === true);
     },
 
     async completeGitHub(

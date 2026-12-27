@@ -1089,7 +1089,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     file and the reason.
   - With `SWARM_CI_FIX_ENABLED` (off by default, on in staging) failing checks of that draft go back to the agent, which
     may add at most two fixes to it, within the same limit. A run that nobody approves does so too, unless the
-    GitHub connection or its trigger rule declined it
+    GitHub connection or its trigger rule declined it. When the runtime supports reviews, connecting
+    GitHub also lets new interactive runs address change requests from reviewers with push access
+    on the current draft. Review fixes and CI fixes share the same two attempts
     ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)).
   - With the [App webhook](swarm.md#when-github-access-ends) configured, a suspension, uninstallation
     or repository removal stops affected work even with issue triggers off. It also voids outstanding

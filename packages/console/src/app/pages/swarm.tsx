@@ -120,6 +120,12 @@ function StartRequest({
           ['Asked by', approval.clientId],
         ]}
       />
+      {terms.reviewFeedback ? (
+        <p class="meta">
+          A reviewer with push access may request changes on the current draft. The agent can send that review to the
+          model and push fixes within the same two attempts and spending limit.
+        </p>
+      ) : null}
       {terms.acceptanceChecks ? (
         <p class="meta">
           <strong>Checks requested</strong> {terms.acceptanceChecks}

@@ -23,6 +23,7 @@ export const DELIVERY_LIMITS = {
   listItems: 20,
   itemChars: 500,
   checks: 100,
+  reviewChars: 4_000,
 } as const;
 
 interface ReasonInfo {
@@ -222,6 +223,11 @@ export const UpdateRequestSchema = DeliverRequestSchema.extend({
   /** The head that the caller last put there, and the patch that made it. Nothing else is built upon. */
   previousHead: commitSha,
   previousPatchSha256: identity.patchSha256,
+  /** A fix requested by a reviewer belongs only to that review of that draft. */
+  review: z
+    .object({ id: z.number().int().positive(), sha256: identity.patchSha256, pullRequest: z.number().int().positive() })
+    .strict()
+    .optional(),
 });
 export type UpdateRequest = z.infer<typeof UpdateRequestSchema>;
 
@@ -231,14 +237,21 @@ export const InspectRequestSchema = z
     repositoryId: z.number().int().positive(),
     pullRequest: z.number().int().positive(),
     /** When given, nothing is read for a person who may no longer push there. */
-    userId: z.number().int().positive().optional(),
+    userId: userId.optional(),
     /** The commit the change starts from: a check that fails there too is not the change's to fix. */
     baseSha: z
       .string()
       .regex(/^[0-9a-f]{40}$/)
       .optional(),
+    /** Read change requests only for this exact draft. The marker names the patch that opened it. */
+    reviews: ReconcileRequestSchema.omit({ installationId: true }).extend({ headSha: commitSha }).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ reviews, userId, repositoryId }) =>
+      !reviews || (userId !== undefined && reviews.target.repositoryId === repositoryId),
+    'Review feedback requires the publisher and the same repository',
+  );
 export type InspectRequest = z.infer<typeof InspectRequestSchema>;
 
 export interface PullRequest {
@@ -295,6 +308,8 @@ export interface GitHubDeliveryRpc {
       /** `unknown` when there are more checks than this Worker reads and none of them failed. */
       ci: 'none' | 'pending' | 'passed' | 'failed' | 'unknown';
       checks: CheckResult[];
+      /** A current change request on this head. Untrusted text, including inline notes. */
+      review?: { id: number; sha256: string; text: string };
     }>
   >;
 }

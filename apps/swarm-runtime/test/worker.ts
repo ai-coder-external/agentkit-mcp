@@ -128,6 +128,7 @@ export interface World {
     /** The commits added to drafts, and every look at their checks. */
     updates: UpdateRequest[];
     inspections: number;
+    review: (request: InspectRequest) => { id: number; sha256: string; text: string } | undefined;
     /** What CI says about the current head of a draft. `head` moves as commits are added. */
     head: string;
     draft: boolean;
@@ -269,6 +270,7 @@ export function freshWorld(): World {
       onLook: async () => undefined,
       updates: [],
       inspections: 0,
+      review: () => undefined,
       head: 'b'.repeat(40),
       draft: true,
       checks: () => [],
@@ -650,7 +652,14 @@ export class FakeGitHubDelivery extends WorkerEntrypoint implements GitHubDelive
     const ci = has('failed') ? 'failed' : has('pending') ? 'pending' : has('passed') ? 'passed' : 'none';
     const url = `https://github.com/example/fixture/pull/${request.pullRequest}`;
     const found = { ...pullRequest(url), headSha: github.head, draft: github.draft };
-    return { ok: true as const, pullRequest: found, ci: ci as 'none' | 'pending' | 'passed' | 'failed', checks };
+    const review = github.review(request);
+    return {
+      ok: true as const,
+      pullRequest: found,
+      ci: ci as 'none' | 'pending' | 'passed' | 'failed',
+      checks,
+      ...(review && { review }),
+    };
   }
 }
 
