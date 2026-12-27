@@ -93,11 +93,41 @@ function runtimeNotes(register: Register, searchable: boolean): string[] {
 const listed = (lines: readonly string[], none: string) =>
   lines.length ? lines.map((line) => `- ${line}`).join('\n') : none;
 
+/** A prefix must not turn a real URL into a different address, split a citation or leave half a character. */
+export function excerptOf(text: string, limit: number, suffix = ' [cut]'): string {
+  if (text.length <= limit) return text;
+  if (limit <= suffix.length) return suffix.slice(0, Math.max(0, limit));
+  let end = limit - suffix.length;
+  // An address can overlap a citation. Moving left past one can put the cut inside the other.
+  const spans = [];
+  for (const pattern of [CITATION, ADDRESS]) {
+    for (const match of text.matchAll(pattern)) {
+      if (match.index >= end) break;
+      spans.push({ start: match.index, stop: match.index + match[0].length });
+    }
+  }
+  for (const { start, stop } of spans.sort((a, b) => b.start - a.start)) {
+    if (start < end && stop > end) end = start;
+  }
+  if (end > 0 && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+  return text.slice(0, end).trimEnd() + suffix;
+}
+
+// Even a closing review of 50 results sees the first 1,200 characters of each summary.
+// Leave room for both kinds of uncertainty and the start of the findings in that space.
+const CAVEAT_CHARS = 440;
+function caveat(label: string, items: readonly Checked[]): string {
+  if (items.length === 0) return '';
+  const warning = items.some(({ unsupported }) => unsupported > 0) ? ' [unsupported claims]' : '';
+  const text = items.map(({ text }) => text).join(' · ');
+  return `${label}${warning}: ${excerptOf(text, CAVEAT_CHARS)}`;
+}
+
 export function researchResult(
   { summary, contradictions, gaps }: ResearchText,
   register: Register,
   searchable: boolean,
-): { summary: string; note: string; report: string; sources: string } {
+): { summary: string; caveats: string; note: string; report: string; sources: string } {
   const { sources } = register;
   const findings = checkCitations(summary, sources);
   // Saying which page could not be read is honest, so those addresses stay where something is missing.
@@ -149,7 +179,8 @@ export function researchResult(
     failed: register.failed,
   };
   return {
-    summary: findings.text,
+    summary: findings.unsupported ? `[unsupported claims] ${findings.text}` : findings.text,
+    caveats: [caveat('Contradictions', contra), caveat('Missing evidence', missing)].filter(Boolean).join('\n'),
     note: notes.join(' '),
     report: `${report}\n`,
     sources: `${JSON.stringify(listing, null, 2)}\n`,

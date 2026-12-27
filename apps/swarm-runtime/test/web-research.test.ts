@@ -263,10 +263,12 @@ describe('research on the web', () => {
 
   it('keeps what each of two research tasks found contradicting or missing, and lets the second read the first', async () => {
     world.web = provider(() => ({ ok: true, hits: [hit('https://one.example/a'), hit('https://two.example/b')] }));
+    let handoff = '';
     const told: string[] = [];
     world.model = (context) => {
       const isSecond = JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2');
       const seen = results(context);
+      if (isSecond && seen.length === 0) handoff = JSON.stringify(context.messages);
       if (seen.length === 0) return use(call('web_search', { query: 'what is so' }));
       // The second task gets the report of the first as a file of its result.
       const file = /File: report (\S+)/.exec(JSON.stringify(context.messages))?.[1];
@@ -299,6 +301,9 @@ describe('research on the web', () => {
       expect(text).toContain(`## Missing evidence\n\n- The ${name} task found no figure for 2025.`);
       expect(text).not.toContain('[unsupported:');
     }
+    expect(handoff).toContain('Contradictions: The first task found that [S1] says 2 and [S2] says 3.');
+    expect(handoff).toContain('Missing evidence: The first task found no figure for 2025.');
+    expect(handoff).toContain('The first finding rests on the first source [S1].');
     expect(told.join()).toContain('The first task found that [S1] says 2 and [S2] says 3.');
     expect(told.join()).toContain('The first task found no figure for 2025.');
   });

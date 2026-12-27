@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fetchPage, MAX_PAGE_BYTES, MAX_PAGE_CHARS, publicUrl, readableText } from '../src/web/fetch.js';
 import { webProvider } from '../src/web/provider.js';
-import { checkCitations, researchResult } from '../src/web/report.js';
+import { checkCitations, excerptOf, researchResult } from '../src/web/report.js';
 import { normalizedUrl } from '../src/web/sources.js';
 import { tavilySearch } from '../src/web/tavily.js';
 
@@ -222,6 +222,43 @@ describe('sources', () => {
     const listed = normalizedUrl(url) ?? '';
     const sources = [{ id: 'S1', url: listed, title: 'A', foundAt: '', digest: '', isRead: true }];
     expect(checkCitations(sentence(url), sources)).toMatchObject({ text: sentence(url), unsupported: 0 });
+  });
+
+  it.each(['[S123]', '【S123】', 'https://one.example/evidence', '🌐'])(
+    'never invents a shorter reference or splits a character at the cut in %s',
+    (part) => {
+      const prefix = 'Evidence ';
+      const full = `${prefix}${part} and more information`;
+      for (let i = 1; i < part.length; i++) {
+        const limit = prefix.length + i + ' [cut]'.length;
+        expect(excerptOf(full, limit)).toBe('Evidence [cut]');
+      }
+      expect(excerptOf(full, full.length)).toBe(full);
+    },
+  );
+
+  it('cuts before a citation even when an overlapping URL shifts the cut inside it', () => {
+    expect(excerptOf('Evidence [S123 https://one.example/evidence]. and more details.', 50)).toBe('Evidence [cut]');
+  });
+
+  it('carries checked caveats even when both lists are long and keeps the complete report', () => {
+    const { caveats, report } = researchResult(
+      {
+        summary: 'A'.repeat(5_000),
+        contradictions: [`Two prices [S999]. ${'x'.repeat(1_000)}`, 'Last disagreement'],
+        gaps: [`Missing https://invented.example/x ${'y'.repeat(1_000)}`, 'Last gap'],
+      },
+      { sources: [], failed: [], problems: [] },
+      true,
+    );
+    expect(caveats).toContain('Contradictions [unsupported claims]: Two prices');
+    expect(caveats).toContain('Missing evidence [unsupported claims]: Missing');
+    expect(caveats).not.toContain('invented.example');
+    expect(caveats).not.toContain('[S999]');
+    expect(caveats.match(/\[cut\]/g)).toHaveLength(2);
+    expect(caveats.length).toBeLessThan(1_000);
+    expect(report).toContain('Last disagreement');
+    expect(report).toContain('Last gap');
   });
 
   it('lets a gap name a page that could not be read, but supports no finding with it', () => {
