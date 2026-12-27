@@ -42,6 +42,27 @@ to fix a change they had not written or start another paid run.
    Worker recognises its own commit on the branch. A head that the run did not put there is left alone. After
    a push whose answer was lost, the result never says that nothing was pushed.
 
+## Review requests on active drafts
+
+A run following CI can also act on a change request under [#257](https://github.com/bestagentkits/agentkit-mcp/issues/257).
+The runtime advertises support in its existing capability response. The GitHub connection page
+explains the additional use of review text and sends `reviewFeedback: true` when connecting.
+This permission requires draft updates. The connection records it separately from existing
+CI consent. Only new runs whose terms show the permission receive it. Trigger rules, old
+connections and stored approvals do not acquire it. Reconnecting without this permission
+withdraws it for new runs. Cancel an active run to end its existing authority.
+
+The GitHub Worker reads a current change request and inline comments from a reviewer with push
+access, on the exact commit the agent pushed to its own open draft. It sends up to 4,000 characters
+of untrusted feedback to the model. It rechecks access, draft identity, commit, review ID and
+a digest of the full feedback before another handoff and before pushing. Edits or a dismissal
+invalidate the pending fix. Incomplete review lists give the agent no review to act on.
+
+CI and review fixes share the same two attempts, deadline and budget. A review received after
+the run stops following checks cannot wake it or start a new run. Deploy the GitHub Worker
+before the runtime. For rollback, stop new runs and drain or cancel work with review access
+before downgrading either Worker. An older runtime advertises no review support.
+
 ## Consequences
 
 The loop spends more of the limit the owner set. Logs of CI are not read, because that needs another

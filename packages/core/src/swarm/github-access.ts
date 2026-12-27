@@ -17,13 +17,17 @@ export interface GitHubAccessOptions {
   /** The origin of this gateway, for the links a person opens. */
   origin: string;
 }
+// NULL and 1 are historical CI-only grants, 0 explicitly declines. Old gateways still read 2 as CI.
+export const REVIEW_GRANT = 2;
+
 export interface GitHubView {
   /** Whether this gateway can connect GitHub at all. */
   available: boolean;
   /** `updatesDraft`: agents may push fixes to their drafts. On unless the connect request said no. */
-  account: { login: string; connectedAt: number; updatesDraft?: true } | null;
+  account: { login: string; connectedAt: number; updatesDraft?: true; reviewFeedback?: true } | null;
   /** Draft pull requests may get further commits when their checks fail (`SWARM_CI_FIX_ENABLED`). */
   fixesChecks?: true;
+  reviewFeedback?: true;
 }
 /** Ends the working runs of an owner that act on GitHub. */
 const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?
@@ -90,6 +94,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
         login: row.login,
         connectedAt: row.connected_at,
         ...(row.updates_draft !== 0 && { updatesDraft: true as const }),
+        ...(row.updates_draft === REVIEW_GRANT && { reviewFeedback: true as const }),
       },
     };
   }
@@ -97,14 +102,8 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
   return {
     view,
 
-    /** Whether runs that nobody approves may push further commits to their drafts. */
-    async consentsToUpdates(owner: string): Promise<boolean> {
-      const row = await account(owner);
-      return row !== null && row !== undefined && row.updates_draft !== 0;
-    },
-
     /** A new sign-in, which replaces one the owner did not finish. Only a hash of its state is stored. */
-    async begin(owner: string, updatesDraft = true): Promise<SwarmResult<{ url: string }>> {
+    async begin(owner: string, updatesDraft = true, reviews = false): Promise<SwarmResult<{ url: string }>> {
       if (!connector) return unavailable();
       const state = randomToken();
       const verifier = randomToken();
@@ -122,7 +121,14 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
             `INSERT INTO swarm_github_states (state_hash, owner, verifier, created_at, expires_at, updates_draft)
              VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .bind(await sha256Base64Url(state), owner, verifier, at, at + GITHUB_SIGN_IN_TTL_MS, updatesDraft ? null : 0),
+          .bind(
+            await sha256Base64Url(state),
+            owner,
+            verifier,
+            at,
+            at + GITHUB_SIGN_IN_TTL_MS,
+            updatesDraft ? (reviews ? REVIEW_GRANT : null) : 0,
+          ),
       ]);
       return ok({ url: answer.url });
     },

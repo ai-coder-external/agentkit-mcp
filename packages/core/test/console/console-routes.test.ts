@@ -557,6 +557,16 @@ describe('console API proxy', () => {
     expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
   });
 
+  it('forwards draft consent only when the person connects GitHub', () => {
+    const connect = consoleChange('POST', '/api/v1/swarm/github/connect')?.fields;
+    const consent = JSON.stringify({ updatesDraft: true, reviewFeedback: true });
+    expect(bodyFieldsAllowed(consent, connect)).toBe(true);
+    expect(bodyFieldsAllowed(JSON.stringify({ forcePush: true }), connect)).toBe(false);
+    for (const route of ['github/disconnect', 'github/complete', 'triggers', 'triggers/swt_1/resume']) {
+      expect(bodyFieldsAllowed(consent, consoleChange('POST', `/api/v1/swarm/${route}`)?.fields)).toBe(false);
+    }
+  });
+
   it('replays a trigger rule with only the fields its form sends', () => {
     const { fields } = consoleChange('POST', '/api/v1/swarm/triggers') ?? {};
     const sent = {
@@ -567,6 +577,7 @@ describe('console API proxy', () => {
       perDayMicros: 1,
       expiresInDays: 30,
       activate: false,
+      updatesDraft: true,
     };
     expect(fields).toEqual(Object.keys(sent));
     expect(bodyFieldsAllowed(JSON.stringify({ ...sent, assignee: 'somebody' }), fields)).toBe(false);

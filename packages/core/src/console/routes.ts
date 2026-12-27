@@ -280,13 +280,23 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
     fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId'],
   },
-  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/(?:connect|disconnect)$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
   // Triggers (ADR 0070): make a rule, which without `activate` only estimates, and end or pause it.
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/triggers$/,
-    fields: ['repository', 'triggers', 'actors', 'perRunMicros', 'perDayMicros', 'expiresInDays', 'activate'],
+    fields: [
+      'repository',
+      'triggers',
+      'actors',
+      'perRunMicros',
+      'perDayMicros',
+      'expiresInDays',
+      'activate',
+      'updatesDraft',
+    ],
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/triggers\/[^/]+\/(?:pause|resume|revoke)$/, fields: [] },
 ];

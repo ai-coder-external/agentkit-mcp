@@ -2,6 +2,7 @@ import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, 
 import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
+import { REVIEW_GRANT } from './github-access.js';
 import { accessUnchanged } from './github-installation.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
 import {
@@ -528,7 +529,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                  AND ${allowed('?1', '?3')}
                  AND ${limitsVersion('?1')} = ?19
                  AND (?27 IS NULL OR EXISTS
-                   (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27))
+                   (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27
+                     ${request.github?.reviewFeedback ? `AND updates_draft = ${REVIEW_GRANT}` : ''}))
                  AND ${repositoryBudgetSql(daySql, monthSql, '?34', { cap: '?11', verified: '?17 IS NOT NULL' })}
                  AND ${operatorRoomSql({ ...daySql, cap: '?11', perOwner: '?25', perDay: '?26' })}
                  AND ${access.sql}

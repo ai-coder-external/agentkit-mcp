@@ -75,6 +75,10 @@ const dataHandling = z
 const SwarmTerms = z.object({
   goal: z.string(),
   instructions: z.string(),
+  reviewFeedback: z
+    .literal(true)
+    .optional()
+    .describe('May address a current change request from a reviewer with push access on the same draft'),
   acceptanceChecks: z.string().optional().describe('Checks requested of each coding agent before delivery'),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
@@ -431,6 +435,7 @@ const SwarmGitHub = z.object({
     .object({
       login: z.string(),
       connectedAt: time(),
+      reviewFeedback: z.literal(true).optional().describe('This connection allows fixes requested in a review'),
       updatesDraft: z
         .literal(true)
         .optional()
@@ -438,6 +443,7 @@ const SwarmGitHub = z.object({
     })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),
+  reviewFeedback: z.literal(true).optional().describe('New connections can allow acting on current reviews'),
   fixesChecks: z.literal(true).optional().describe('Draft pull requests may get further commits for failing checks'),
 }) satisfies z.ZodType<GitHubView>;
 

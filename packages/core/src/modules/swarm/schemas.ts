@@ -65,6 +65,12 @@ const requestId = RequestId.optional().describe('Your id, to repeat this safely.
 
 export const GitHubConnectBody = z
   .object({
+    reviewFeedback: z
+      .boolean()
+      .optional()
+      .describe(
+        'Also allow fixes for changes requested on the current draft by a reviewer with push access. Requires draft updates and explicit consent.',
+      ),
     updatesDraft: z
       .boolean()
       .optional()

@@ -29577,6 +29577,10 @@ components:
               type: string
             instructions:
               type: string
+            reviewFeedback:
+              description: "May address a current change request from a reviewer with push access on the same draft"
+              type: boolean
+              const: true
             acceptanceChecks:
               description: "Checks requested of each coding agent before delivery"
               type: string
@@ -29937,6 +29941,10 @@ components:
               type: string
             instructions:
               type: string
+            reviewFeedback:
+              description: "May address a current change request from a reviewer with push access on the same draft"
+              type: boolean
+              const: true
             acceptanceChecks:
               description: "Checks requested of each coding agent before delivery"
               type: string
@@ -32152,6 +32160,10 @@ components:
                   type: integer
                   minimum: 0
                   description: "Milliseconds since the Unix epoch"
+                reviewFeedback:
+                  description: "This connection allows fixes requested in a review"
+                  type: boolean
+                  const: true
                 updatesDraft:
                   description: "Agents may push further commits to their drafts; absent when the connect request declined"
                   type: boolean
@@ -32162,6 +32174,10 @@ components:
               additionalProperties: false
             - type: "null"
           description: "The connected GitHub account; null while there is none"
+        reviewFeedback:
+          description: "New connections can allow acting on current reviews"
+          type: boolean
+          const: true
         fixesChecks:
           description: "Draft pull requests may get further commits for failing checks"
           type: boolean
@@ -51074,6 +51090,9 @@ components:
     SwarmGitHubConnectRequest:
       type: object
       properties:
+        reviewFeedback:
+          description: "Also allow fixes for changes requested on the current draft by a reviewer with push access. Requires draft updates and explicit consent."
+          type: boolean
         updatesDraft:
           description: "On by default: agents may push further commits to their drafts when checks fail. Send false to decline"
           type: boolean

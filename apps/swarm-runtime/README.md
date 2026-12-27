@@ -249,6 +249,12 @@ times; if it stays so, the run fails.
   pushed to. From the open draft on, the work counts as done: it succeeds also when the run is cancelled or
   runs out of time meanwhile. Following ends when a closing review's time begins, and work that other work
   depends on is not followed.
+- **GitHub review feedback.** Only runs whose terms include `github.reviewFeedback` and
+  `repo.update_draft` also read [requested changes](../swarm-github/README.md#requested-changes)
+  while following the draft. A reviewer and CI share the same two fixes, deadline and spending limit.
+  The same agent receives the feedback as untrusted data and can address it only within the assignment.
+  It gets no new permissions. The runtime checks at the existing interval of one minute and normally
+  stops after two minutes on a draft with no checks or passing checks. A later review never restarts work.
 - **A run with a closing review:** the draft opens before the review and says so. It names the files that an
   earlier finished change of the run touches too. Publishing that began goes on in the review time.
 - **No pull request:** the run still succeeds. The result says why, and the patch can be downloaded. That is

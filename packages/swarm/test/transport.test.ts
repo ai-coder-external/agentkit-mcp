@@ -51,10 +51,14 @@ describe('the runtime over HTTP', () => {
     const configured = createRuntimeHandler({
       key,
       runtime: () => fake.runtime,
-      web: () => ({ search: 'Tavily' }),
+      web: () => ({ search: 'Tavily', reviewFeedback: true }),
       now: () => NOW,
     });
-    expect(await client({ fetch: (request) => configured(request) }).web?.()).toEqual({ ok: true, search: 'Tavily' });
+    expect(await client({ fetch: (request) => configured(request) }).web?.()).toEqual({
+      ok: true,
+      search: 'Tavily',
+      reviewFeedback: true,
+    });
     const older = async () =>
       Response.json(
         { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },

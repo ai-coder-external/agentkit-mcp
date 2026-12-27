@@ -250,6 +250,8 @@ export interface SwarmTerms {
   instructions: string;
   /** Requested checks, not results. Absent for research and earlier approvals. */
   acceptanceChecks?: string;
+  /** Extra consent for a reviewer with push permission to request fixes on this draft. */
+  reviewFeedback?: true;
   profile: RunRequest['profile'];
   capabilities: RunRequest['capabilities'];
   model: RunRequest['model'];
@@ -284,6 +286,7 @@ export interface Offered {
   tools?: boolean;
   /** Fixes for failing checks may be pushed to the own draft. */
   ciFix?: boolean;
+  reviewFeedback?: boolean;
 }
 
 /** What a person reads about the skills of a run before it starts, and nothing without any. */
@@ -359,6 +362,7 @@ export function termsOf(
     goal: input.goal,
     instructions: work.instructions,
     ...(work.repository && { acceptanceChecks: CODING_CHECKS }),
+    ...(work.installationId !== null && offered.ciFix && offered.reviewFeedback && { reviewFeedback: true as const }),
     profile: input.profile,
     // Tools instead of the web, never with it: a tool result and a web request are a way out for data.
     capabilities: pins ? ['tools.read'] : capabilitiesOf(input.profile, work.installationId !== null, offered),
@@ -582,6 +586,8 @@ export function runRequest(
     ...(terms.files.length > 0
       ? { inputs: terms.files.map(({ assignmentId: _, uri: __, ...file }) => ({ ...file, id: inputId(file.id) })) }
       : {}),
-    ...(run.github ? { github: run.github } : {}),
+    ...(run.github
+      ? { github: { ...run.github, ...(terms.reviewFeedback && { reviewFeedback: true as const }) } }
+      : {}),
   };
 }

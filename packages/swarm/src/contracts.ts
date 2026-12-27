@@ -407,7 +407,12 @@ export const RunRequestSchema = z
      * credential.
      */
     github: z
-      .object({ installationId: z.number().int().positive(), userId: z.number().int().positive() })
+      .object({
+        installationId: z.number().int().positive(),
+        userId: z.number().int().positive(),
+        /** New runs only. A grant to repair CI alone never authorizes a review pass. */
+        reviewFeedback: z.literal(true).optional(),
+      })
       .strict()
       .optional(),
     /**
@@ -431,6 +436,9 @@ export const RunRequestSchema = z
   .strict()
   .superRefine((run, ctx) => {
     const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    if (run.github?.reviewFeedback && !run.capabilities.includes('repo.update_draft')) {
+      issue('github', 'review feedback requires permission to update the draft');
+    }
     const allowed: readonly Capability[] = PROFILE_CAPABILITIES[run.profile];
     if (run.capabilities.some((c) => !allowed.includes(c))) issue('capabilities', 'not allowed by the profile');
     const ids = new Set(run.assignments.map((a) => a.id));
