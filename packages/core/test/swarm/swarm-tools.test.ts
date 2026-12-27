@@ -178,6 +178,23 @@ async function addRest(h: Awaited<ReturnType<typeof setup>>, operations: Record<
   return id;
 }
 
+async function setupRestRead() {
+  const rest = createFakeRest();
+  const h = await setup({ API_VAULT_ENABLED: 'true' }, true, undefined, { intercept: rest.handle });
+  const id = await addRest(h, [{ name: 'read', method: 'GET', path: '/whoami', risk: 'read' }]);
+  const base = `/connections/${id}`;
+  const active = (await h.api('GET', `${base}/environments`, h.manager)).json.items[0];
+  expect(active.active).toBe(true);
+  const tools = [{ connection: 'billing', tool: 'read' }];
+  const work = h.work(tools);
+  const preview = () => h.api('POST', '/swarm/quotes', h.agent, { goal: work.goal, tools });
+  const setMode = async (environment: string, mode: string) => {
+    const policy = await h.api('PUT', `${base}/policy`, h.manager, { environment, mode });
+    expect(policy.status).toBe(200);
+  };
+  return { h, rest, base, activeId: active.id as string, work, preview, setMode };
+}
+
 describe('connected tools of a run', () => {
   it('names the tools and says where their answers go, in the plan and the request', async () => {
     const h = await setup();
@@ -509,6 +526,46 @@ describe('connected tools of a run', () => {
     expect(records).not.toMatch(/\bAda\b/);
     const visible = JSON.stringify({ route, quote: quote.json, start: start.json, answer, records });
     expect(canaryForms().some((form) => visible.includes(form))).toBe(false);
+  });
+
+  it.each(['ask', 'deny'])('checks an active REST environment set to %s before quoting or starting', async (mode) => {
+    const { h, rest, activeId, work, preview, setMode } = await setupRestRead();
+    await h.limit();
+    const asked = await h.start(work);
+    expect(asked.json.status).toBe('approval_required');
+    expect((await h.approve(asked.json.approval.approvalId)).json.state).toBe('approved');
+
+    await setMode(activeId, mode);
+    expect((await preview()).json.code).toBe('tool_not_usable');
+    expect((await h.start({ ...work, idempotencyKey: 'fresh' })).json.code).toBe('tool_not_usable');
+    expect((await h.start(work)).json.code).toBe('tool_not_usable');
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    const approvals = await h.db.prepare('SELECT state FROM swarm_approvals').all();
+    expect(approvals.results).toEqual([{ state: 'approved' }]);
+    expect(rest.count()).toBe(0);
+  });
+
+  it('ignores a deny on another REST environment and respects a later deny on the active one', async () => {
+    const { h, rest, base, activeId, work, preview, setMode } = await setupRestRead();
+    const other = await h.api('POST', `${base}/environments`, h.manager, { name: 'other', baseUrl: REST_BASE_URL });
+    expect(other.status).toBe(201);
+    await setMode(other.json.environment.id, 'deny');
+    expect((await preview()).status).toBe(200);
+    const started = await h.start(work);
+    expect(started.json.status).toBe('started');
+    const read = () => h.call(started.json.run.runId, 'billing_read');
+    expect((await read()).isError).toBe(false);
+    await setMode(activeId, 'deny');
+    expect((await read()).isError).toBe(true);
+    expect(rest.count()).toBe(1);
+  });
+
+  it('refuses a REST read without an active environment', async () => {
+    const { h, rest, activeId, work, preview } = await setupRestRead();
+    await h.db.prepare('UPDATE api_environments SET active = 0 WHERE id = ?').bind(activeId).run();
+    expect((await preview()).json.code).toBe('tool_not_usable');
+    expect((await h.start(work)).json.code).toBe('tool_not_usable');
+    expect(rest.count()).toBe(0);
   });
 
   it('keeps an echoed REST credential out of the answer, audit and history', async () => {

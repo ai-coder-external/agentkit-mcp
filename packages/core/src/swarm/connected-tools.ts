@@ -1,6 +1,7 @@
 import { CONTRACT_LIMITS, isTerminalRunState, type ToolAnswer, ToolCallSchema } from '@agentkit-mcp/swarm';
 import { routeOf, routeStatement } from '../apivault/device/device-store.js';
 import { parseSharedServerName } from '../apivault/sharing-model.js';
+import { createApiVaultStore } from '../apivault/store.js';
 import { type AuditSink, holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { hasScope, SCOPES } from '../auth/scopes.js';
@@ -76,12 +77,23 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     if (connection.kind !== 'rest' && tool.annotations?.openWorldHint === true) {
       return refused('says that it reaches outside its own system, which a run cannot use');
     }
-    // Decided as an unattended call: no permission mode counts, and nobody can be asked during the run.
-    const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) });
+    // A run cannot select a REST environment. Apply the active one's policy before spending,
+    // just as invokeTool will check it again when the agent calls. No permission mode counts.
+    const environment =
+      connection.kind === 'rest'
+        ? await createApiVaultStore(ctx.db, ctx.now).activeEnvironment(owner, connection.id)
+        : null;
+    const decision = await evaluatePolicy(ctx.db, {
+      subject: owner,
+      action: 'invoke',
+      tool: policyRow(tool),
+      ...(environment && { environmentId: environment.id }),
+    });
     if (decision.effect !== 'allow') return refused('needs an approval or is denied, and a run cannot ask');
     if (connection.kind === 'rest') {
       const route = routeOf(await routeStatement(ctx.db, owner, connection.id).first());
       if (route) return refused('runs on a device of yours, which a run cannot use');
+      if (!environment) return refused('has no active REST environment');
     }
     const schema = tool.inputSchema;
     if (schema?.type !== 'object') return refused('has no object input schema');
