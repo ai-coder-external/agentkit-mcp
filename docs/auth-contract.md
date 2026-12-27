@@ -921,6 +921,11 @@ is no tool, route or advertised scope.
   An explicit amount above the remaining allowance gets `429 limit_reached`. Without a named amount,
   the smallest remaining limit applies. A smaller repository limit invalidates matching approvals and
   leaves existing holds in place.
+- A project shares these limits across 2–20 distinct GitHub repository IDs. Pass
+  `projectRepositoryIds` alone as the scope on the same routes. Only the owner can see
+  `projects` or change a group. The set identifies the group in any order. Up to 100 groups
+  can coexist. Each ceiling applies, including for overlapping groups. The gateway counts
+  all member runs in the period, including runs from before the limit was set.
 - **Lowering and raising a limit.** `POST /swarm/limits/lower` (`swarm:run`, or a console token with
   `swarm:manage`) and the `swarm_limits` tool set a new or smaller limit at once and refuse to raise or
   remove one (`403 limit_not_lowered`, with the link in `settingsUrl`). Raising and removing belongs to

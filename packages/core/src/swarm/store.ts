@@ -959,7 +959,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
     ): Promise<number | null> {
       if (repositoryId === null) {
         // The gateway has no verified identity for this target. No owner limit may be bypassed.
-        return (await db.prepare('SELECT 1 FROM swarm_repository_limits WHERE owner = ? LIMIT 1').bind(owner).first())
+        return (await db
+          .prepare(`SELECT 1 FROM swarm_repository_limits WHERE owner = ?1
+          UNION ALL SELECT 1 FROM swarm_project_limits WHERE owner = ?1 LIMIT 1`)
+          .bind(owner)
+          .first())
           ? 0
           : null;
       }
@@ -1000,6 +1004,30 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       }));
     },
 
+    async projectLimits(
+      owner: string,
+      members?: number[],
+    ): Promise<({ projectRepositoryIds: number[] } & SpendLimits)[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT repository_ids, run_limit, day_limit, month_limit FROM swarm_project_limits
+          WHERE owner = ?1 AND (?2 IS NULL OR repository_ids = ?2) ORDER BY repository_ids LIMIT ?3`,
+        )
+        .bind(owner, members ? JSON.stringify(members) : null, SWARM_LIMITS.limitedProjectsMax)
+        .all<{
+          repository_ids: string;
+          run_limit: number | null;
+          day_limit: number | null;
+          month_limit: number | null;
+        }>();
+      return results.map((row) => ({
+        projectRepositoryIds: JSON.parse(row.repository_ids) as number[],
+        perRunMicros: row.run_limit,
+        perDayMicros: row.day_limit,
+        perMonthMicros: row.month_limit,
+      }));
+    },
+
     /** The apps an owner set limits for, or that of one app. */
     async clientLimits(owner: string, clientId?: string): Promise<({ clientId: string } & SpendLimits)[]> {
       const { results } = await db
@@ -1028,6 +1056,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         keepsApprovals: boolean;
         clientId?: string | undefined;
         repositoryId?: number | undefined;
+        projectRepositoryIds?: number[] | undefined;
       },
       now: number,
       commit: ChangeCommit,
@@ -1035,9 +1064,13 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       const { perRunMicros, perDayMicros, perMonthMicros, version, clientId, repositoryId } = limits;
       const removes = perRunMicros === null && perDayMicros === null && perMonthMicros === null;
       /** Every change bumps the one version of the owner; that for an app touches nothing else there. */
-      const scope = clientId ?? repositoryId;
-      const table = repositoryId === undefined ? 'swarm_client_limits' : 'swarm_repository_limits';
-      const column = repositoryId === undefined ? 'client_id' : 'repository_id';
+      const members = limits.projectRepositoryIds ? JSON.stringify(limits.projectRepositoryIds) : null;
+      const scope = clientId ?? repositoryId ?? members ?? undefined;
+      const [table, column] = members
+        ? ['swarm_project_limits', 'repository_ids']
+        : repositoryId === undefined
+          ? ['swarm_client_limits', 'client_id']
+          : ['swarm_repository_limits', 'repository_id'];
       const bump =
         scope !== undefined
           ? db
@@ -1081,9 +1114,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
             `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
                AND state IN ('pending', 'approved') AND ${limitsVersion('?2')} = ?1
                AND (?3 = 1 OR client_id <> ?4
-                 OR (?5 IS NOT NULL AND json_extract(terms, '$.repository.repositoryId') IS NOT ?5))`,
+                 OR (?5 IS NOT NULL AND json_extract(terms, '$.repository.repositoryId') IS NOT ?5)
+                 OR (?6 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM json_each(?6)
+                   WHERE value = json_extract(terms, '$.repository.repositoryId'))))`,
           )
-          .bind(version, owner, limits.keepsApprovals ? 1 : 0, clientId ?? null, repositoryId ?? null),
+          .bind(version, owner, limits.keepsApprovals ? 1 : 0, clientId ?? null, repositoryId ?? null, members),
         ...scoped,
         bump,
       ];

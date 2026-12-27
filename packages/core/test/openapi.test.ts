@@ -551,6 +551,7 @@ describe('OpenAPI contract', () => {
       'post /swarm/runs/{runId}/commands',
       'post /swarm/runs/{runId}/preview',
       'post /swarm/triggers',
+      'put /swarm/limits',
     ]);
   });
 

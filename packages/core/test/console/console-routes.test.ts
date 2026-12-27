@@ -756,6 +756,10 @@ describe('console API proxy', () => {
     expect((await post('/limits/lower', { perMonthMicros: 8_000_000, clientId: 'some-app' })).json).toMatchObject({
       apps: [{ clientId: 'some-app', perMonthMicros: 8_000_000 }],
     });
+    const project = { projectRepositoryIds: [7001, 7002], perDayMicros: 9_000_000 };
+    expect((await post('/limits/lower', project)).json).toMatchObject({ projects: [project] });
+    expect((await post('/limits/lower', { ...project, repositoryId: 7001 })).status).toBe(400);
+    expect((await h.api('POST', '/swarm/limits/lower', agent, project)).status).toBe(403);
     const repoLimit = { repositoryId: 7001, perDayMicros: 8_000_000 };
     expect((await post('/limits/lower', repoLimit)).json).toMatchObject({ repositories: [repoLimit] });
     expect((await post('/limits/lower', { ...repoLimit, clientId: 'some-app' })).status).toBe(400);

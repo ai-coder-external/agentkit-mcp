@@ -78,6 +78,16 @@ hold, with the day and month of the original start. Only the authorized account 
 a repository ceiling. Lowering one leaves the existing hold intact and voids matching approvals.
 The first ledger entry retains the repository ID so deleting a run record cannot reset the month.
 
+### Shared project limits
+
+An owner can group 2–20 distinct GitHub repository IDs in `projectRepositoryIds` on the same
+limits routes. The sorted set identifies the project. Each of up to 100 projects has its own
+per-run, UTC day and UTC month ceilings. Every applicable ceiling must hold, including when
+projects overlap. The gateway counts each member’s spend for the whole period, even if the
+owner defined the group today. To change membership, set the new group first, then remove the
+old limit on the account page. A lower ceiling invalidates approvals for the members only.
+Apps cannot read or edit membership, and a start request has no project selector.
+
 ## Token and tool call limits
 
 A caller may also limit the model tokens and the tool calls of one run. Neither has a preset, for the
