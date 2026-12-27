@@ -1,4 +1,11 @@
-import { FAQ, INCOMING_FEATURES, SHIPPED_FEATURE_GROUPS, USE_CASES } from './landing-content.js';
+import {
+  FAQ,
+  type FeatureGroup,
+  INCOMING_FEATURES,
+  OTHER_FEATURES,
+  PRIMARY_FEATURES,
+  USE_CASES,
+} from './landing-content.js';
 import { chatMockup, consoleMockup, ICONS } from './landing-illustrations.js';
 import { gatewayScene } from './landing-iso-scene.js';
 
@@ -38,12 +45,17 @@ const pad = (n: number): string => String(n).padStart(2, '0');
 const kicker = (n: number, text: string): string => `<p class="kicker">${pad(n)} · ${text}</p>`;
 
 export function heroSection(v: PageValues): string {
+  const shortcuts = PRIMARY_FEATURES.map(
+    ({ id, icon, title }) =>
+      `<a href="#${escapeHtml(id)}">${ICONS[icon]}<span>${escapeHtml(title)}</span>${ICONS.arrow}</a>`,
+  ).join('');
   return `<section class="hero" aria-labelledby="hero-title">
 <div class="hero-art">${gatewayScene()}</div>
 <div class="wrap hero-copy">
 <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>One MCP for all · Open source</span></p>
 <h1 id="hero-title" class="h1"><span class="h1-a">There are millions of MCP servers,</span> <span class="h1-b">but this one is yours.</span></h1>
-<p class="hero-sub">Your servers, your APIs, your skills and your rules behind a single endpoint. Sign in once with your AgentKit account, and Claude or any other MCP client reaches everything you connected.</p>
+<p class="hero-sub">Use your skills, MCP servers and APIs through one connection. In the AgentKit Swarm staging preview, cloud agents keep working after you close your laptop.</p>
+<nav class="feature-links" aria-label="Explore features">${shortcuts}</nav>
 <div class="cta-row">
 <a class="btn btn-primary btn-lg" href="#connect">Connect a client${ICONS.arrow}</a>
 ${consoleButton(v, 'btn-ghost btn-lg')}
@@ -93,7 +105,7 @@ export function useCasesSection(): string {
   return `<section id="use-cases" class="band band-solid" aria-labelledby="use-cases-title"><div class="wrap">
 ${kicker(2, 'Use cases')}
 <h2 id="use-cases-title" class="h2 h2-xl">What you can make yours.</h2>
-<p class="lead">Jobs the gateway does today, each with the tool or setting that does it.</p>
+<p class="lead">See which tools and settings to use for each job.</p>
 <div class="cases">${cards}</div>
 </div></section>`;
 }
@@ -136,18 +148,20 @@ ${v.consoleEnabled ? `<div>${consoleMockup(v.mcpHost)}</div>` : ''}
 }
 
 export function featuresSection(): string {
-  const groups = SHIPPED_FEATURE_GROUPS.map(
-    (group, i) => `<div class="value">
+  const groups = [...PRIMARY_FEATURES, ...OTHER_FEATURES]
+    .map(
+      (group: FeatureGroup, i) => `<div class="value"${group.id ? ` id="${escapeHtml(group.id)}" tabindex="-1"` : ''}>
 <dt><span class="value-no">${pad(i + 1)}</span>${escapeHtml(group.title)}</dt>
-<dd><ul>${group.items
-      .map((item) => `<li><strong>${escapeHtml(item.name)}.</strong> ${escapeHtml(item.description)}</li>`)
-      .join('')}</ul></dd>
+<dd>${group.previewIssue ? `<p class="preview-note"><strong>Staging preview</strong> Available to operators only. <a href="${REPOSITORY}/issues/${group.previewIssue}">Follow the rollout</a></p>` : ''}<ul>${group.items
+        .map((item) => `<li><strong>${escapeHtml(item.name)}.</strong> ${escapeHtml(item.description)}</li>`)
+        .join('')}</ul></dd>
 </div>`,
-  ).join('\n');
+    )
+    .join('\n');
   return `<section id="features" class="band" aria-labelledby="features-title"><div class="wrap">
-${kicker(5, 'Everything it does today')}
+${kicker(5, 'Features')}
 <h2 id="features-title" class="h2 h2-xl">The full feature list.</h2>
-<p class="lead">All of this ships now. Some features are optional modules an operator turns on; the <code>server_info</code> tool lists what this instance runs, and the <a href="${REPOSITORY}">repository</a> documents each one.</p>
+<p class="lead">Ask your client to call <code>server_info</code> to see which modules this gateway has enabled. Find setup guides in the <a href="${REPOSITORY}">repository</a>.</p>
 <dl class="values">${groups}</dl>
 </div></section>`;
 }

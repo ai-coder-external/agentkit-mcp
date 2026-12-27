@@ -33,7 +33,7 @@ const { issuer, mint: mintFor, close: closeIssuer } = await startIssuer();
 // The fake host: one page that frames a view in a sandboxed iframe and speaks the host side of the
 // MCP Apps postMessage dialect. It is served from its own loopback origin, apart from the gateway.
 const HOST_PAGE = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Fake MCP Apps host</title></head>
+<html lang="en"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>Fake MCP Apps host</title></head>
 <body><div id="slot"></div><script>
 window.__log = [];
 // Set by the width check: this host applies the reported width too.
@@ -209,7 +209,11 @@ try {
   async function open(html, result, theme = 'light') {
     cspConsole.length = 0;
     await page.evaluate(([h, r, t]) => window.__start(h, r, t), [html, result, theme]);
-    await waitFor(async () => viewFrame()?.url() === 'about:srcdoc', 'the view frame');
+    // Chromium can leave Playwright's frame.url() empty for an opaque sandboxed srcdoc.
+    // Wait for the new document's static root, even when CSP must stop its script.
+    await page.frameLocator('iframe').locator('main#app').waitFor({ state: 'attached', timeout: 10_000 });
+    if (!(await viewFrame().evaluate(() => location.href === 'about:srcdoc')))
+      throw new Error('Unexpected view document');
   }
 
   for (const [uri, [tool, args, shows]] of Object.entries(SAMPLES)) {
