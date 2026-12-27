@@ -47,7 +47,7 @@ const seqs = (feed: RunFeed) => feed.events.map(({ seq }) => seq);
 describe('the feed of one run', () => {
   it('adds each event once and in order, whatever a page repeats', () => {
     const first = withPage(EMPTY_FEED, page(range(1, 3)), 1);
-    const second = withPage(first, page([event(5), event(3), event(4)]), 2);
+    const second = withPage(first, page([event(5), event(3), event(4)], { lastSeq: 5, nextAfter: 5 }), 2);
     expect(seqs(second)).toEqual([1, 2, 3, 4, 5]);
     expect(second.cursor).toBe(5);
     expect(withPage(second, page(range(4, 5)), 3).events).toBe(second.events);
@@ -60,7 +60,12 @@ describe('the feed of one run', () => {
     expect([offline.connection, seqs(offline), offline.checkedAt]).toEqual(['reconnecting', [1, 2], 1]);
     expect(withPage(offline, page([]), 2)).toMatchObject({ connection: 'connected', failure: null, retries: 0 });
     for (const kind of ['signed_out', 'denied', 'missing'] as const) {
-      expect(withFailure(read, failure(kind)).connection, kind).toBe('lost');
+      expect(withFailure(read, failure(kind)), kind).toMatchObject({
+        connection: 'lost',
+        cursor: 0,
+        events: [],
+        run: null,
+      });
     }
     expect(withFailure(read, failure('error', { status: 410, code: 'expired' })).connection).toBe('lost');
   });
@@ -71,6 +76,27 @@ describe('the feed of one run', () => {
     const whole = withPage(partial, page([event(3)], { finished: true }), 2);
     expect(whole.connection).toBe('ended');
     expect(nextDelay(whole)).toBeNull();
+  });
+
+  it('cannot retire the cursor across a gap, an empty page with more events or a stale end', () => {
+    const first = withPage(EMPTY_FEED, page([event(1), event(3)], { finished: true }), 1);
+    expect(first).toMatchObject({ cursor: 1, connection: 'reconnecting', failure: { code: 'event_gap' } });
+    expect(seqs(first)).toEqual([1]);
+    const empty = withPage(first, page([], { lastSeq: 3 }), 2);
+    expect(empty.connection).toBe('reconnecting');
+    expect(withPage(empty, page([], { finished: true }), 3).connection).toBe('reconnecting');
+    const complete = withPage(empty, page([event(1), event(2), event(3)], { finished: true }), 4);
+    expect(seqs(complete)).toEqual([1, 2, 3]);
+    expect(complete).toMatchObject({ cursor: 3, connection: 'ended', failure: null, retries: 0 });
+  });
+
+  it.each([false, true])('does not commit a step beyond lastSeq even when finished is %s', (finished) => {
+    const partial = withPage(EMPTY_FEED, page(range(1, 3), { finished, lastSeq: 2 }), 1);
+    expect(partial).toMatchObject({ cursor: 2, connection: 'reconnecting', failure: { code: 'event_gap' } });
+    expect(seqs(partial)).toEqual([1, 2]);
+    const confirmed = withPage(partial, page([], { finished: true, lastSeq: 2 }), 2);
+    expect(confirmed).toMatchObject({ cursor: 2, connection: 'ended', failure: null });
+    expect(seqs(confirmed)).toEqual([1, 2]);
   });
 
   it('reads an ended run on only while its content is being saved or deleted', () => {
@@ -105,12 +131,14 @@ describe('following a run', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  function follow(log: SwarmEvent[], tasks = 1) {
+  function follow(log: SwarmEvent[], tasks = 1, initialFailure: Failure | null = null) {
     const state = {
       visible: true,
-      down: null as Failure | null,
+      down: initialFailure,
       hung: false,
       runHung: false,
+      runFailure: null as Failure | null,
+      statusReads: 0,
       signal: undefined as AbortSignal | undefined,
       finished: false,
       after: [] as number[],
@@ -133,6 +161,8 @@ describe('following a run', () => {
         return { ok: true, data, status: 200, receivedAt: 0 };
       },
       run: async () => {
+        state.statusReads++;
+        if (state.runFailure) return state.runFailure;
         if (state.runHung) return new Promise(() => undefined);
         return {
           ok: true,
@@ -206,6 +236,25 @@ describe('following a run', () => {
     s.follower.stop();
   });
 
+  it('backs off on a missing event and recovers a finished run from the last confirmed step', async () => {
+    const log = [event(1)];
+    const s = follow(log, 10);
+    await vi.advanceTimersByTimeAsync(0);
+    s.state.finished = true;
+    log.push(event(2), event(4));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.feed()).toMatchObject({ cursor: 2, connection: 'reconnecting', retries: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(s.feed()).toMatchObject({ cursor: 2, connection: 'reconnecting', retries: 2 });
+    log.splice(2, 0, event(3));
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(s.state.after).toEqual([0, 1, 2]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.state.after).toEqual([0, 1, 2, 2]);
+    expect(s.feed()).toMatchObject({ cursor: 4, connection: 'ended', retries: 0 });
+    expect(seqs(s.feed())).toEqual([1, 2, 3, 4]);
+  });
+
   it('asks nothing while the tab is hidden and catches up when it returns', async () => {
     const log = range(1, 1);
     const s = follow(log);
@@ -269,6 +318,76 @@ describe('following a run', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(s.feed()).toMatchObject({ connection: 'ended', events: [] });
     expect(s.feed().run).not.toBeNull();
+    s.follower.stop();
+  });
+
+  it('uses a newly authorized summary after history expires and clears the old timeline', async () => {
+    const s = follow(range(1, 2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seqs(s.feed())).toEqual([1, 2]);
+    s.state.down = failure('error', { status: 410, code: 'expired' });
+    s.state.finished = true;
+    s.follower.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.state.statusReads).toBe(2);
+    expect(s.feed()).toMatchObject({
+      connection: 'ended',
+      historyExpired: true,
+      events: [],
+      run: { finished: true, content: { state: 'available' } },
+    });
+    expect(nextDelay(s.feed())).toBeNull();
+  });
+
+  it.each(['denied', 'signed_out', 'missing'] as const)(
+    'never treats %s as permission to show retained content',
+    async (kind) => {
+      const direct = follow(
+        [],
+        1,
+        failure(kind, { status: kind === 'denied' ? 403 : kind === 'signed_out' ? 401 : 404, code: 'expired' }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(direct.feed().connection).toBe('lost');
+      expect(direct.state.statusReads).toBe(0);
+      direct.follower.stop();
+      const expired = follow(range(1, 2));
+      await vi.advanceTimersByTimeAsync(0);
+      expired.state.down = failure('error', { status: 410, code: 'expired' });
+      expired.state.runFailure = failure(kind);
+      expired.follower.poke();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(expired.feed()).toMatchObject({ connection: 'lost', run: null, events: [], failure: { kind } });
+      expect(nextDelay(expired.feed())).toBeNull();
+      expired.follower.stop();
+    },
+  );
+
+  it('keeps checking an unfinished summary after history expires, without assuming it is over', async () => {
+    const s = follow([]);
+    await vi.advanceTimersByTimeAsync(0);
+    s.state.down = failure('error', { status: 410, code: 'expired' });
+    s.follower.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.feed()).toMatchObject({ connection: 'reconnecting', run: { finished: false } });
+    s.state.finished = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(s.feed()).toMatchObject({ connection: 'ended', run: { finished: true } });
+  });
+
+  it('recovers all events if a temporary expiry is followed by a readable history', async () => {
+    const log = range(1, 2);
+    const s = follow(log);
+    await vi.advanceTimersByTimeAsync(0);
+    s.state.down = failure('error', { status: 410, code: 'expired' });
+    s.follower.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.feed()).toMatchObject({ cursor: 0, events: [], connection: 'reconnecting' });
+    s.state.down = null;
+    log.push(event(3));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(seqs(s.feed())).toEqual([1, 2, 3]);
+    expect(s.feed()).toMatchObject({ connection: 'connected', historyExpired: false });
     s.follower.stop();
   });
 

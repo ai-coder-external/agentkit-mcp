@@ -130,6 +130,41 @@ arrive the console also reads the run summary. Catching up on extra pages and ma
 add requests. Waiting runs still poll every 10 seconds, hidden tabs stop polling, and a rate limit
 delays the next scheduled read by at least the server's requested wait.
 
+The console follows an unfiltered log. When a page skips a sequence number, the reader retries
+from the last consecutive event with a delay, even if that page says the run finished. If the log
+has expired, the console requests the summary again under the current session. A finished run can
+still show its results and files while they remain available. Loss of access clears the old view.
+
+### Replaying ten issues locally
+
+For a coding run with multiple issues, the task list starts with an index. It shows each issue's
+state, saved progress and draft pull request. Select an issue to jump to its card and see blockers,
+read the summary or open the draft.
+
+Run `node scripts/swarm-screen-latency.mjs --sample` to exercise that index with synthetic timings.
+To replay redacted checkpoint and pull request creation times at their original spacing, use
+`node scripts/swarm-screen-latency.mjs --replay < timings.json`. Keep the file outside the repository.
+Use exactly the following fields and ten rows numbered 1 through 10 in order. Each time is an
+integer offset in milliseconds from the same origin. The example shows the first row only.
+
+```json
+{
+  "source": "staging-checkpoints-and-pr-times",
+  "outcome": "completed",
+  "review": "succeeded",
+  "tasks": [
+    { "task": 1, "state": "succeeded", "after": [], "attempts": 1, "artifacts": 1, "checkpointMs": 1000, "prCreatedMs": 5000 }
+  ]
+}
+```
+
+These modes use local assets and a synthetic API. They omit the wait before the first marker.
+Each of 20 samples runs from publishing a marker locally to a paint opportunity with “Saved” or
+“Draft PR” visible for that issue at 390 px. The script also checks the final summary and ten draft
+links. The replay uses supplied timings and final task states. It simulates the event stream and
+intermediate states. It cannot measure live API latency, actual state transition times or a phone
+reconnecting to the service.
+
 ## Design tokens
 
 [`packages/console/src/styles/tokens.css`](../packages/console/src/styles/tokens.css) holds the

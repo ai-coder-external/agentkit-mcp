@@ -208,7 +208,13 @@ export interface InvokeVia {
    * route, a cached answer or a later attempt. `secrets` gets what the call sent, to be looked for in
    * its answer; neither arguments nor answers are recorded.
    */
-  unattended?: { runId: string; assignmentId: string; connectionId: string; secrets: string[] };
+  unattended?: {
+    runId: string;
+    assignmentId: string;
+    connectionId: string;
+    grantExpiresAt?: number | undefined;
+    secrets: string[];
+  };
 }
 
 /** Whether the tool only reads, by the owner's classification and by the server's own hint. */
@@ -1296,6 +1302,12 @@ async function governedInvoke(
     ...(controls ? { controls } : {}),
     ...(input.arguments === callerArguments ? {} : { upstreamKey: true }),
   };
+  // Resolving policy, the environment and the request can itself outlast a Swarm grant.
+  if (via.unattended?.grantExpiresAt !== undefined && ctx.now() >= via.unattended.grantExpiresAt) {
+    await releaseLimits?.();
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'grant_expired' } });
+    return toolError('policy_denied', 'The API Vault grant for this tool expired. Do not retry');
+  }
   // The key is taken last, so a call refused before it leaves the key free.
   const claimedAt = ctx.now();
   if (keyed) {

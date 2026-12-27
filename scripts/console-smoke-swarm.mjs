@@ -615,6 +615,25 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       (await files.textContent())?.includes('then they are deleted') && (await files.locator('li').count()) === 4,
       'the run lists its files and says until when they stay',
     );
+    // The runtime's log can expire while the gateway still has a summary and files. Keep the
+    // normal signed-in requests to the local gateway, replacing only the expired events response.
+    await page.route(events, (route) => route.fulfill({ status: 410, json: { error: 'expired' } }));
+    await page.reload();
+    await page.getByText('The activity log has expired.', { exact: false }).waitFor();
+    await files.getByText('main-patch-1.patch').waitFor();
+    check(
+      (await link.isVisible()) && !(await page.locator('.swarm-event').count()),
+      'an expired log leaves authorized results and files readable',
+    );
+    const summaryOf = `**/console/api/v1/swarm/runs/${runId}`;
+    await page.route(summaryOf, (route) => route.fulfill({ status: 403, json: { error: 'insufficient_scope' } }));
+    await page.reload();
+    await page.getByText('Sign in again to see this run.').waitFor();
+    check(!(await link.count()) && !(await files.count()), 'the summary still needs permission when events expire');
+    await page.unroute(summaryOf);
+    await page.unroute(events);
+    await page.reload();
+    await files.getByText('main-patch-1.patch').waitFor();
     // The attached file ends with its upload, a day from now, and not with the run a month later.
     const times = (scope) =>
       scope.locator('time').evaluateAll((all) => all.map((time) => Date.parse(time.dateTime) - Date.now()));
@@ -1191,6 +1210,19 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'the run shows its plan and what is kept for the closing review',
     );
     await shoot('swarm-several');
+    const issueIndex = tasks.getByRole('list', { name: 'Jump to an issue' });
+    check(
+      (await issueIndex.getByRole('link').count()) === 3 &&
+        (await issueIndex.getByRole('link', { name: '#30 Done · Draft PR' }).isVisible()) &&
+        (await issueIndex.getByRole('link', { name: '#31 Working' }).isVisible()),
+      'the issue index shows drafts and active issues without opening each agent',
+    );
+    await issueIndex.getByRole('link', { name: '#32 Waiting' }).focus();
+    await page.keyboard.press('Enter');
+    check(
+      await cardOf(32).evaluate((card) => card === document.activeElement),
+      'the index leads to an issue waiting for another by keyboard',
+    );
     await pressed('Stop issue #31');
     await cardOf(31).getByText('this does not start: #32', { exact: false }).waitFor();
     check(await focused('Keep it running'), 'stopping one issue asks first, with the harmless answer in focus');
