@@ -4185,6 +4185,7 @@ describe('the draft pull request', () => {
       'the system tries to open one draft pull request',
       'become the text of that draft',
       'do not say whether you committed, pushed or opened a pull request',
+      'Leave out handoff notes, including statements about steps you did not perform manually',
       'a delivery other than this one draft, name that as a gap',
     ];
     const withDraft = await told(publishing());

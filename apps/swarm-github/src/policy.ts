@@ -95,8 +95,9 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
     return shown.length > 0 ? [...shown, ...(more > 0 ? [`- and ${more} more`] : [])].join('\n') : none;
   };
   const sections = [
-    'AgentKit Swarm wrote this change. Review it before you merge it.',
+    'AgentKit Swarm committed the patch, pushed the branch and opened this draft. Review the changes before merging.',
     ...(target.issue ? [`Closes #${target.issue}`] : []),
+    '_The agent wrote its report before Swarm published this draft._',
     // As a quote, unclosed Markdown in it cannot swallow the sections below.
     `## Summary\n\n${clean(cut(showHtml(summary), DELIVERY_LIMITS.summaryChars)).replace(/^/gm, '> ')}`,
     `## Evidence\n\n${list(evidence, 'No checks were reported.')}`,
