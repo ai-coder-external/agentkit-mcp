@@ -328,6 +328,8 @@ export interface ResultView {
   >[];
   /** Attached and delivered files. `ready` ones can be fetched with the artifact tools or a link. */
   files: RunFileView[];
+  /** Owner-only browser destination. The path itself grants no access. */
+  filesUrl?: string;
   content: ContentView;
   spend: RunView['spend'];
   /** False while some usage is still unclear; the final charge may change until then. */
@@ -1477,6 +1479,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           }),
         ),
         files,
+        ...(deps.pages && files.some((file) => file.state === 'ready')
+          ? { filesUrl: `${deps.pages.console}/${encodeURIComponent(runId)}/files` }
+          : {}),
         content: contentView(run),
         spend,
         spendSettled: isSpendSettled(run),

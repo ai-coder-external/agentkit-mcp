@@ -527,6 +527,7 @@ describe('Swarm skill walkthrough', () => {
     // A person who only opens the address gets nothing.
     expect((await s.fetchApp(download.url)).status).toBe(401);
     expect(section('references/files.md', 'Fetch files')).toContain('does not open in a browser without that header');
+    expect(section('references/files.md', 'Fetch files')).toContain('share only `filesUrl`');
 
     // After the deletion the run no longer tells how long the upload stays, so the skill has it noted before.
     const kept = (await call('artifact_get', { artifactId: data.id })).artifact.expiresAt;

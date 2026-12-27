@@ -24,6 +24,7 @@ import {
   whyNotOpen,
 } from '../swarm.js';
 import { tasksOf } from '../swarm-tasks.js';
+import { outputZip, readyOutputs } from '../swarm-zip.js';
 import { ConfirmButton, DiffView, OutputView } from './swarm-parts.js';
 
 /** The date first: how long files stay is what a person plans with. */
@@ -62,14 +63,13 @@ function FileRow({
   const barred = whyNotOpen(file);
 
   const read = async (why: 'open' | 'download'): Promise<ArrayBuffer | null> => {
-    if (bytes) return bytes;
     if (artifactId === null || busy) return null;
     setBusy(why);
     setFailure(null);
     const answer = await client.file(runId, artifactId);
     setBusy(null);
     if (answer.ok) {
-      setBytes(answer.data);
+      if (why === 'open') setBytes(answer.data);
       return answer.data;
     }
     setFailure(answer);
@@ -83,8 +83,10 @@ function FileRow({
     if (data) saveFile(data, 'application/octet-stream', name);
   };
   const toggle = async () => {
-    if (open) setOpen(false);
-    else if (await read('open')) setOpen(true);
+    if (open) {
+      setOpen(false);
+      setBytes(null);
+    } else if (await read('open')) setOpen(true);
   };
   const text = open && bytes ? textOf(bytes) : null;
 
@@ -144,6 +146,59 @@ function FileRow({
         <OutputView label={`Content of ${name}`} text={text} />
       )}
     </li>
+  );
+}
+
+function DownloadOutputs({ files, run, onGone }: { files: SwarmFile[]; run: SwarmRunView; onGone: () => void }) {
+  const { client, onSignedOut } = useConsole();
+  const [working, setWorking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const transfer = useRef<AbortController | null>(null);
+  const outputs = readyOutputs(files);
+  const until = run.content.availableUntil;
+  const selection = JSON.stringify(outputs);
+  useEffect(
+    () => () => {
+      transfer.current?.abort();
+      transfer.current = null;
+    },
+    [run.runId, selection, until],
+  );
+  if (outputs.length === 0) return null;
+  const download = async () => {
+    if (transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setWorking(true);
+    setFailed(false);
+    const read = async (id: string) => {
+      const answer = await client.file(run.runId, id);
+      if (!answer.ok) {
+        if (answer.kind === 'signed_out') onSignedOut();
+        else if (answer.kind === 'missing' || answer.code === 'content_deleted') onGone();
+        throw new Error('File unavailable');
+      }
+      return answer.data;
+    };
+    try {
+      const zip = await outputZip(outputs, read, controller.signal);
+      if (until !== null && Date.now() >= until) throw new Error('Content expired');
+      controller.signal.throwIfAborted();
+      saveFile(zip, 'application/zip', 'swarm-outputs.zip');
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (transfer.current === controller) transfer.current = null;
+      setWorking(false);
+    }
+  };
+  return (
+    <div class="actions">
+      <button type="button" onClick={download} disabled={working}>
+        {working ? 'Preparing ZIP…' : `Download outputs as ZIP (${outputs.length})`}
+      </button>
+      {failed ? <p role="alert">No ZIP was saved. Check that the files are still available and try again.</p> : null}
+    </div>
   );
 }
 
@@ -320,6 +375,9 @@ export function FilesPanel({
           <p class="empty-state">This run left no files.</p>
         ) : (
           <>
+            {state === 'available' && !locked && !busy ? (
+              <DownloadOutputs files={files} run={run} onGone={row.onGone} />
+            ) : null}
             <FileGroup
               title="Made by the agents"
               files={files.filter((file) => file.direction === 'output')}

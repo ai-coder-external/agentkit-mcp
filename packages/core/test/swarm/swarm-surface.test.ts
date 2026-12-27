@@ -604,7 +604,11 @@ describe('Files over MCP and REST', () => {
     const result = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
     const patch = result.files.find((file: { kind: string }) => file.kind === 'patch');
     expect(patch).toMatchObject({ state: 'ready', name: 'main-patch-1.patch', mediaType: 'text/plain' });
-    expect((await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json.files).toHaveLength(2);
+    expect(result.filesUrl).toBe(`${new URL(RESOURCE).origin}/console/swarm/${runId}/files`);
+    const readResult = async () => (await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json;
+    const resultView = await readResult();
+    expect(resultView.files).toHaveLength(2);
+    expect(resultView.filesUrl).toBe(result.filesUrl);
 
     const got = payload(
       await client.callTool({
@@ -618,6 +622,7 @@ describe('Files over MCP and REST', () => {
     const command = `/swarm/runs/${runId}/commands`;
     const purged = await s.api('POST', command, s.agent, { action: 'purge' });
     expect([purged.status, purged.json.content.state]).toEqual([200, expect.stringMatching(/^delet/)]);
+    expect(await readResult()).not.toHaveProperty('filesUrl');
     // The link was good for minutes more; the deletion ends it now.
     expect((await fetchLink()).status).toBe(401);
     const events = await s.api('GET', `/swarm/runs/${runId}/events`, s.agent);

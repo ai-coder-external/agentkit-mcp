@@ -481,7 +481,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'swarm_triggers':
       return <SwarmTriggersPage />;
     case 'swarm_run':
-      return <SwarmRunPage key={route.id} id={route.id} />;
+      return <SwarmRunPage key={route.id} id={route.id} files={route.files === true} />;
     case 'swarm_preview':
       return (
         <PreviewEntryPage
