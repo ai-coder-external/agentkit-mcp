@@ -123,10 +123,16 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 
 ## Swarm runs
 
-A Swarm run has a job, so `tasks/get` and `tasks/cancel` work on it, but `swarm_start` answers its own
-result and not a task. A task hands the model nothing until it ends, while the start answers what has to
-be told at once (the run id, what it may cost, how to end it) and a run can work for hours. A `tasks/get`
-also does not ask the Swarm runtime: the job moves when the run is read or by the scheduled pass.
+The owner chose negotiated Tasks for `swarm_start` in [#249](https://github.com/bestagentkits/agentkit-mcp/issues/249).
+With Tasks enabled, the 2026 client must declare the extension on this call and hold both
+`swarm:run` and `swarm:read`. The gateway returns the run's own job as a task. Its initial
+`statusMessage` includes the run ID and the immediate start message so the person can see
+the cost and how to stop work before the first poll. A retry with the same key reuses that job.
+
+Approval requests still return immediately because there is no job to poll. Clients without
+negotiation or read access, and runs without a visible job, receive the ordinary receipt.
+`tasks/get` reads stored progress. A Swarm status read or the scheduled pass moves the job
+forward. `tasks/cancel` also checks the run scope. REST clients keep the same receipt.
 
 ## Not supported
 

@@ -355,6 +355,10 @@ const SwarmRunResult = z.object({
       }),
     )
     .describe('Attached and delivered files'),
+  filesUrl: z
+    .string()
+    .optional()
+    .describe('Open ready files in the console as the owner. Access ends on deletion or expiry.'),
   content,
   spend,
   spendSettled: z.boolean().describe('False while some usage is unclear; the final charge may change until then'),

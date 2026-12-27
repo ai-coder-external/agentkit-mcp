@@ -31622,6 +31622,9 @@ components:
               - expiresAt
             additionalProperties: false
           description: "Attached and delivered files"
+        filesUrl:
+          description: "Open ready files in the console as the owner. Access ends on deletion or expiry."
+          type: string
         content:
           type: object
           properties:

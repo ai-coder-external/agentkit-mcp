@@ -10,6 +10,8 @@ import type { SwarmEvent } from './swarm.js';
  */
 
 const PAGE_SIZE = 100;
+/** Leave time for both reads and paint inside the two-second overview target. */
+const ACTIVE_GROUP_MS = 1_500;
 const FAST_MS = 4_000;
 /** While the run waits for something, nothing changes by the second. */
 const SLOW_MS = 10_000;
@@ -120,6 +122,7 @@ export function nextDelay(feed: RunFeed, now = Date.now()): number | null {
   if (feed.failure) {
     return backoffMs(feed.retries, feed.failure);
   }
+  if (feed.run?.state === 'active' && feed.run.assignments.length > 1) return ACTIVE_GROUP_MS;
   const busy = feed.run === null || ['starting', 'planning', 'active', 'recovering'].includes(feed.run.state);
   return busy ? FAST_MS : SLOW_MS;
 }

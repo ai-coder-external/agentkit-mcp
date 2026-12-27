@@ -285,6 +285,10 @@ can open it. **Open** shows text and code changes on the page; **Download** save
 files and files over 1 MB are only downloaded. A file that was held back, not saved or deleted says
 so, with the reason when there is one. Files come from agents: check one before you run or share it.
 
+The browser link in a finished result takes the owner to **Files** after sign-in. It grants no access by
+itself. **Download outputs as ZIP** collects only ready files made by agents, in your browser. It checks
+access for each file and saves nothing if any read fails. Attached and quarantined files stay out.
+
 A file you or your agent attached to a run that is not private keeps the time of its upload, normally one day
 and at most seven, so it can end earlier than the rest. The page shows that time next to the file.
 

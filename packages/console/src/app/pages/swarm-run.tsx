@@ -3,7 +3,7 @@ import { Fragment } from 'preact';
 import { useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
-import { href } from '../router.js';
+import { href, segment } from '../router.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
   agentStatus,
@@ -303,7 +303,12 @@ type Command =
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
-function RunDetail({ id }: { id: string }) {
+interface RunPageProps {
+  id: string;
+  files?: boolean;
+}
+
+function RunDetail({ id, files }: RunPageProps) {
   const { client, session } = useConsole();
   const now = useNow();
   const { feed, refresh } = useRunFeed(id);
@@ -358,6 +363,37 @@ function RunDetail({ id }: { id: string }) {
   const appStopped = controls.last?.data.stoppedApps.some(({ clientId }) => clientId === run.clientId);
   const busy = change.busy !== null;
   const locked = feed.connection === 'lost';
+  const changeNotice =
+    change.last && !(change.last.label === DELETE_CONTENT && contentStateOf(run, now) === 'deleted') ? (
+      <ChangeOutcome label={change.last.label} result={change.last.result} success={() => done} />
+    ) : null;
+  const filePanel = run.finished ? (
+    <FilesPanel
+      key={run.runId}
+      run={run}
+      result={result}
+      now={now}
+      busy={busy}
+      locked={locked}
+      onGone={refresh}
+      onDelete={() =>
+        send(DELETE_CONTENT, 'Deletion requested. The Files section shows when everything is gone.', {
+          action: 'purge',
+        })
+      }
+    />
+  ) : null;
+  if (files && filePanel) {
+    return (
+      <>
+        <a href={href(`/swarm/${segment(id)}`)}>Back to the run</a>
+        <h1>{title}</h1>
+        <ConnectionLine feed={feed} now={now} onRetry={refresh} />
+        {changeNotice}
+        {filePanel}
+      </>
+    );
+  }
   const ending = run.finished || run.cancelRequested;
   const requests = requestsOf(run, events);
   const savedAt = lastCheckpointAt(events);
@@ -374,9 +410,7 @@ function RunDetail({ id }: { id: string }) {
         <Status tone={tone}>{label}</Status>
       </div>
       <ConnectionLine feed={feed} now={now} onRetry={refresh} />
-      {change.last && !(change.last.label === DELETE_CONTENT && contentStateOf(run, now) === 'deleted') ? (
-        <ChangeOutcome label={change.last.label} result={change.last.result} success={() => done} />
-      ) : null}
+      {changeNotice}
       {!locked && (requests.length > 0 || needsMoney) ? (
         <Panel title="What it needs from you" id="swarm-needs">
           {requests.map((request) => {
@@ -518,22 +552,7 @@ function RunDetail({ id }: { id: string }) {
           ) : null}
         </Panel>
       ) : null}
-      {run.finished ? (
-        <FilesPanel
-          key={run.runId}
-          run={run}
-          result={result}
-          now={now}
-          busy={busy}
-          locked={locked}
-          onGone={refresh}
-          onDelete={() =>
-            send(DELETE_CONTENT, 'Deletion requested. The Files section shows when everything is gone.', {
-              action: 'purge',
-            })
-          }
-        />
-      ) : null}
+      {filePanel}
       {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? <LiveOutputPanel run={run} /> : null}
       <div class="grid">
         {several && !gone ? null : (
@@ -672,9 +691,9 @@ function RunDetail({ id }: { id: string }) {
   );
 }
 
-export function SwarmRunPage({ id }: { id: string }) {
+export function SwarmRunPage(props: RunPageProps) {
   const { session } = useConsole();
-  if (holds(session.scopes, MANAGE_SWARM)) return <RunDetail id={id} />;
+  if (holds(session.scopes, MANAGE_SWARM)) return <RunDetail {...props} />;
   return (
     <>
       <h1>Swarm run</h1>

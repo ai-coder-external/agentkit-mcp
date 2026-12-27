@@ -125,18 +125,20 @@ async function eraRequest(
   era: '2025-06-18' | '2026-07-28',
   method: string,
   params: Record<string, unknown> & { name?: string },
+  capabilities: Record<string, unknown> = {},
+  token = s.agent,
 ) {
   const isModern = era === '2026-07-28';
   const meta = {
     'io.modelcontextprotocol/protocolVersion': era,
-    'io.modelcontextprotocol/clientCapabilities': {},
+    'io.modelcontextprotocol/clientCapabilities': capabilities,
   };
   const request = rpc(method, isModern ? { ...params, _meta: meta } : params);
   const res = await s.fetchApp(RESOURCE, {
     ...request,
     headers: {
       ...request.headers,
-      authorization: `Bearer ${s.agent}`,
+      authorization: `Bearer ${token}`,
       // The first request of the older era has no version header yet.
       ...(method === 'initialize' ? {} : { 'mcp-protocol-version': era }),
       ...(isModern ? { 'mcp-method': method, ...(params.name ? { 'mcp-name': params.name } : {}) } : {}),
@@ -166,6 +168,55 @@ describe('Swarm over MCP and REST', () => {
     await s.later();
     expect(await call('swarm_status', { runId })).toMatchObject({ runId, state: 'completed', finished: true });
     expect(s.link.state.submitted).toHaveLength(1);
+  });
+
+  const startWithTasks = async (s: Surface, token = s.agent) =>
+    (
+      await eraRequest(
+        s,
+        '2026-07-28',
+        'tools/call',
+        { name: 'swarm_start', arguments: WORK },
+        { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+        token,
+      )
+    ).result;
+
+  it('returns the same negotiated task after disconnect and links its result to the REST run', async () => {
+    const s = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
+    const task = await startWithTasks(s);
+    expect(task).toMatchObject({ resultType: 'task', status: 'working', pollIntervalMs: SWARM_LIMITS.pollIntervalMs });
+    const receipt = (await s.api('POST', '/swarm/runs', s.agent, WORK)).json;
+    const { runId, jobId } = receipt.run;
+    expect(receipt.replayed).toBe(true);
+    expect(task.taskId).toBe(jobId);
+    expect(task.statusMessage).toContain(runId);
+    expect(task.statusMessage).toContain('To end it');
+    expect((await startWithTasks(s)).taskId).toBe(jobId);
+    const other = await s.token('swarm:read swarm:run', 'user-1', 'client-1', { grant_id: 'new-grant' });
+    for (const method of ['tasks/get', 'tasks/cancel']) {
+      expect((await taskCall(s, other, method, jobId)).error).toBeDefined();
+    }
+    await s.later();
+    expect((await s.api('GET', `/swarm/runs/${runId}`, s.agent)).json.state).toBe('completed');
+    expect((await taskCall(s, s.agent, 'tasks/get', jobId)).result).toMatchObject({
+      status: 'completed',
+      result: { resultType: 'complete', runId, state: 'completed' },
+    });
+    expect(await startWithTasks(s)).toMatchObject({ taskId: jobId, status: 'completed' });
+    expect(s.link.state.submitted).toHaveLength(1);
+  });
+
+  it('keeps immediate replies for approvals, disabled tasks and callers who cannot poll', async () => {
+    const off = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'false' });
+    expect(payload(await startWithTasks(off)).status).toBe('started');
+    const s = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
+    expect(payload(await startWithTasks(s, await s.token('swarm:run'))).status).toBe('started');
+    const asked = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
+    const client = await asked.mcp(asked.agent);
+    await client.callTool({ name: 'swarm_limits', arguments: { perDayMicros: 2_000_000 } });
+    expect(payload(await startWithTasks(asked)).status).toBe('approval_required');
+    expect(asked.link.state.submitted).toHaveLength(0);
   });
 
   it('gives a reader that is far behind every event in pages of a bounded size', async () => {
@@ -553,7 +604,11 @@ describe('Files over MCP and REST', () => {
     const result = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
     const patch = result.files.find((file: { kind: string }) => file.kind === 'patch');
     expect(patch).toMatchObject({ state: 'ready', name: 'main-patch-1.patch', mediaType: 'text/plain' });
-    expect((await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json.files).toHaveLength(2);
+    expect(result.filesUrl).toBe(`${new URL(RESOURCE).origin}/console/swarm/${runId}/files`);
+    const readResult = async () => (await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json;
+    const resultView = await readResult();
+    expect(resultView.files).toHaveLength(2);
+    expect(resultView.filesUrl).toBe(result.filesUrl);
 
     const got = payload(
       await client.callTool({
@@ -567,6 +622,7 @@ describe('Files over MCP and REST', () => {
     const command = `/swarm/runs/${runId}/commands`;
     const purged = await s.api('POST', command, s.agent, { action: 'purge' });
     expect([purged.status, purged.json.content.state]).toEqual([200, expect.stringMatching(/^delet/)]);
+    expect(await readResult()).not.toHaveProperty('filesUrl');
     // The link was good for minutes more; the deletion ends it now.
     expect((await fetchLink()).status).toBe(401);
     const events = await s.api('GET', `/swarm/runs/${runId}/events`, s.agent);

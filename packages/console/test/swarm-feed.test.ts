@@ -105,7 +105,7 @@ describe('following a run', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  function follow(log: SwarmEvent[]) {
+  function follow(log: SwarmEvent[], tasks = 1) {
     const state = {
       visible: true,
       down: null as Failure | null,
@@ -138,6 +138,7 @@ describe('following a run', () => {
           ok: true,
           data: {
             state: 'active',
+            assignments: Array.from({ length: tasks }, (_, i) => ({ id: String(i) })),
             finished: state.finished,
             content: state.content,
             expiresAt: Number.MAX_SAFE_INTEGER,
@@ -154,6 +155,28 @@ describe('following a run', () => {
     });
     return { state, follower, feed: () => feed };
   }
+
+  it('polls active groups faster, still respecting Retry-After and tab visibility', async () => {
+    const log = range(1, 1);
+    const s = follow(log, 50);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(s.state.after).toEqual([0]);
+    log.push(event(2));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seqs(s.feed())).toEqual([1, 2]);
+    s.state.down = failure('rate_limited', { retryAfter: 30 });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.feed().connection).toBe('reconnecting');
+    s.state.down = null;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(s.state.after).toEqual([0, 1, 2]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.feed().connection).toBe('connected');
+    s.state.visible = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.state.after).toEqual([0, 1, 2, 2]);
+    s.follower.stop();
+  });
 
   it('reads page after page until it caught up, then only what is new', async () => {
     const log = range(1, 250);

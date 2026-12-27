@@ -667,6 +667,25 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
+    check(ended.filesUrl === `${runUrl}/files`, 'the browser link contains only the run path');
+    await page.goto(ended.filesUrl);
+    await files.getByText('main-patch-1.patch').waitFor();
+    const zipped = page.waitForEvent('download');
+    await pressed('Download outputs as ZIP');
+    const archive = await zipped;
+    const zipBytes = readFileSync(await archive.path());
+    check(
+      archive.suggestedFilename() === 'swarm-outputs.zip' &&
+        zipBytes.readUInt32LE(0) === 0x04034b50 &&
+        zipBytes.includes('main-patch-1.patch') &&
+        zipBytes.includes('main-log-1') &&
+        zipBytes.includes('main-test-report-1') &&
+        !zipBytes.includes('notes.txt'),
+      'the signed-in owner can download the three ready outputs together, without the input',
+    );
+    await shoot('swarm-files-link');
+    await page.goto(runUrl);
+    await files.getByText('main-patch-1.patch').waitFor();
     const sample = await api(`/runs/${runId}`);
     const settled = {
       ...ended,

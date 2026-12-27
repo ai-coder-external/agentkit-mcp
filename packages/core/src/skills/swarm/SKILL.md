@@ -35,7 +35,7 @@ Links do not open? Use `skills_read`, like `skill://swarm/references/messages.md
 2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. Details: [code](references/planning.md#coding), [several issues or tasks](references/several-issues.md), [skills and tools](references/skills-and-tools.md). Linked tasks share findings and ask questions. Waiting is free and ends by itself. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview). Tell the person `plan`, if there is one.
 4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
-5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`.
+5. **Start.** Call `swarm_start` once with a fresh `idempotencyKey`. Keep all arguments. On `started`, tell them `message`. For a task, relay `statusMessage`.
 6. **Only on `approval_required`** nothing runs yet, because a limit is reached or close. [Send the person to the console](references/budget.md#approval). When they are back, repeat the same call unchanged. Approving alone does not start it.
 
 ## Follow

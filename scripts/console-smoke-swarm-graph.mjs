@@ -21,10 +21,10 @@ const assignments = Array.from({ length: 50 }, (_, index) => {
   };
 });
 
-/** @param {{ page: any, origin: string, check: (ok: unknown, message: string) => void, shoot: (name: string) => Promise<void> }} smoke */
-export async function smokeSwarmGraph({ page, origin, check, shoot }) {
+/** Shared with the event-to-screen measurement. Each page gets its own copy. */
+export function fiftyTasks() {
   const now = Date.now();
-  const run = {
+  return {
     runId: RUN,
     goal: 'Check the fifty parts of the shop',
     profile: 'research',
@@ -36,7 +36,7 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
     reason: null,
     repository: null,
     clientId: 'smoke-agent',
-    assignments,
+    assignments: structuredClone(assignments),
     content: { state: 'none', availableUntil: null, runtimeDeletion: null },
     spend: {
       capMicros: 5_000_000,
@@ -51,6 +51,11 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
     expiresAt: now + 86_400_000,
     lastSeq: 0,
   };
+}
+
+/** @param {{ page: any, origin: string, check: (ok: unknown, message: string) => void, shoot: (name: string) => Promise<void> }} smoke */
+export async function smokeSwarmGraph({ page, origin, check, shoot }) {
+  const run = fiftyTasks();
   const base = `**/console/api/v1/swarm/runs/${RUN}`;
   const sent = [];
   await page.route(base, (route) => route.fulfill({ json: run }));

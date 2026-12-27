@@ -98,6 +98,38 @@ same for the Swarm pages at four widths, by keyboard and in dark mode; `CONSOLE_
 keeps their screenshots. It stops the gateways it started. It needs the `playwright` package
 with Chromium installed.
 
+### Measure Swarm activity on screen
+
+From the root after `pnpm install`, run `node scripts/swarm-screen-latency.mjs`. It builds the
+local console. If Playwright and Chromium are missing, install them outside the workspace:
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" playwright
+"$tools/node_modules/.bin/playwright" install chromium
+NODE_PATH="$tools/node_modules" node scripts/swarm-screen-latency.mjs
+```
+
+Add `--staging` to read just the public HTML, script and stylesheet from staging. Both modes use a
+synthetic session and API. They start no runs and need no credentials.
+
+The 390 px overview shows 50 tasks. Task 17 waits for 4, task 31 is blocked by 26, and 47 agents report
+activity together. Each of 20 samples starts when the fixture adds a burst of events and ends after
+the new text on task 4's visible card has had a chance to paint. Delays between samples vary across
+four seconds so the measurement includes waiting for the next poll. The script prints the samples and
+their nearest-rank p95 in milliseconds. Exit 0 means p95 below 2 seconds, 1 means the target was missed
+and 2 means the measurement was incomplete.
+
+On local Chromium 154 the p95 was 3,711 ms on `8ef944a2` with a four-second poll delay and 1,562 ms
+with the shorter delay, using the same script and fixture. Network time to the live API, Worker
+execution and physical phone performance need separate measurements.
+
+A visible tab following an active run with multiple tasks waits 1.5 seconds between reads. That is
+up to 40 scheduled event polls per minute, compared with 15 for a single active task. When events
+arrive the console also reads the run summary. Catching up on extra pages and manual refreshes can
+add requests. Waiting runs still poll every 10 seconds, hidden tabs stop polling, and a rate limit
+delays the next scheduled read by at least the server's requested wait.
+
 ## Design tokens
 
 [`packages/console/src/styles/tokens.css`](../packages/console/src/styles/tokens.css) holds the

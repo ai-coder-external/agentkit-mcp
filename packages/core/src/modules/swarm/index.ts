@@ -11,7 +11,9 @@ import { createSwarmService, type SwarmService } from '../../swarm/service.js';
 import { createSwarmStore } from '../../swarm/store.js';
 import { createStatusComments, type StatusComments } from '../../swarm/triggers/comments.js';
 import { createTriggerService, type TriggerService } from '../../swarm/triggers/service.js';
+import { findJobForPrincipal } from '../../tasks/job-store.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import { jobPrincipal } from '../gateway/catalog-refresh-jobs.js';
 import type { GatewayContext } from '../gateway/context.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
 import { createRunBudget, type RunCost, runBudgetFor } from '../gateway/run-budget.js';
@@ -191,6 +193,11 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         load: () => load(services),
         audit: services.audit,
         reads: hasScope(principal, SCOPES.swarmRead),
+        async task(id) {
+          if (!services.config.mcpTasksEnabled || !services.db) return;
+          const found = await findJobForPrincipal(services.db, jobPrincipal(principal), id, now());
+          return found.found ? found.job : undefined;
+        },
         runs: hasScope(principal, SCOPES.swarmRun),
         github: services.config.swarmGitHubEnabled,
         skills: services.config.swarmSkillsEnabled,
