@@ -84,7 +84,9 @@ claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 
 Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
-browser shows a landing page; other clients get a JSON service description.
+browser shows shortcuts to Skills over MCP, MCPs over MCP, APIs over MCP and Agents over MCP.
+The last one describes the [AgentKit Swarm staging preview](docs/swarm.md). Other clients get a
+JSON service description.
 
 ### Run it locally
 

@@ -87,10 +87,10 @@ export function renderLandingPage(urls: LandingPageUrls): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentKit MCP: one MCP for all, and this one is yours</title>
-<meta name="description" content="There are millions of MCP servers, but this one is yours. AgentKit MCP is an open-source gateway: one endpoint for your MCP servers, APIs, skills and rules.">
+<meta name="description" content="Connect your skills, MCP servers and APIs through one open-source gateway. Explore the staging preview of background agents with AgentKit Swarm.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="There are millions of MCP servers, but this one is yours">
-<meta property="og:description" content="AgentKit MCP: one MCP for all. Your servers, APIs, skills and rules behind a single endpoint.">
+<meta property="og:description" content="One connection for skills, MCP servers and APIs. See how cloud agents work in the AgentKit Swarm staging preview.">
 <meta name="color-scheme" content="dark light">
 <style>${LANDING_CSS}</style>
 </head>
