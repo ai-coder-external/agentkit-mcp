@@ -540,6 +540,7 @@ describe('connected tools of a run', () => {
     expect((await h.start({ ...work, idempotencyKey: 'fresh' })).json.code).toBe('tool_not_usable');
     expect((await h.start(work)).json.code).toBe('tool_not_usable');
     expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_ledger')).toBe(0);
     const approvals = await h.db.prepare('SELECT state FROM swarm_approvals').all();
     expect(approvals.results).toEqual([{ state: 'approved' }]);
     expect(rest.count()).toBe(0);
