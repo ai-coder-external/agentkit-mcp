@@ -78,6 +78,14 @@ hold, with the day and month of the original start. Only the authorized account 
 a repository ceiling. Lowering one leaves the existing hold intact and voids matching approvals.
 The first ledger entry retains the repository ID so deleting a run record cannot reset the month.
 
+The account page needs a way to select a repository before the owner has ever started a run.
+`POST /api/v1/swarm/limits/resolve` uses the same direct sign-in and trusted client as changing a
+limit. It checks the owner's current push permission and the App installation through the coding
+connector. It requests no issue and returns only the canonical name and numeric ID. IDs remain
+the stable keys on writes, including removal after access is lost. A separate lookup quota lets
+the page check a whole project both before display and before saving while leaving the owner's
+quota for changes intact. The audit records the ID on success or a reason code on refusal.
+
 ### Shared project limits
 
 An owner can group 2–20 distinct GitHub repository IDs in `projectRepositoryIds` on the same

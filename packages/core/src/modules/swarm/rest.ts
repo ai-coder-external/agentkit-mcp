@@ -34,6 +34,7 @@ import {
   MessagesQuery,
   OutputQuery,
   PreviewBody,
+  ResolveLimitRepositoryBody,
   RunId,
   SetLimitsBody,
 } from './schemas.js';
@@ -327,6 +328,16 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   });
 
   api.get('/limits', async (c) => reply(c, await c.var.swarm.service.limits(c.var.principal)));
+
+  api.post('/limits/resolve', async (c) => {
+    const body = await readBody(c, ResolveLimitRepositoryBody);
+    if (body instanceof Response) return body;
+    const reader = await c.var.swarm.service.limitsRepositoryReader(c.var.principal);
+    if (!reader.ok) return reply(c, reader);
+    const limited = await overLimit(c, 'swarm_repository_lookup');
+    if (limited) return limited;
+    return reply(c, await reader.value(body.repository));
+  });
 
   api.post('/limits/lower', async (c) => {
     const body = await change(c, LowerLimitsBody);

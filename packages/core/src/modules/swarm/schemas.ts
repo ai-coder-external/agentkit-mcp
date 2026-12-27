@@ -1,4 +1,10 @@
-import { CONTRACT_LIMITS, EVENT_TYPES, IdSchema, OutputCursorSchema } from '@agentkit-mcp/swarm';
+import {
+  CONTRACT_LIMITS,
+  EVENT_TYPES,
+  IdSchema,
+  OutputCursorSchema,
+  RepositoryTargetSchema,
+} from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
 import { RunId } from '../../swarm/terms.js';
@@ -58,6 +64,13 @@ export const EventsInput = z
   .strict();
 export const RunInput = z.object({ runId: RunId }).strict();
 export const StatusInput = z.object({ runId: RunId.optional() }).strict();
+
+/** A name only. No caller-selected ID, issue or branch crosses this boundary. */
+export const ResolveLimitRepositoryBody = z.strictObject({
+  repository: RepositoryTargetSchema.shape.repository
+    .refine((name) => name.split('/').every((part) => part !== '.' && part !== '..'))
+    .describe('GitHub owner/name'),
+});
 
 const steerText = z.string().trim().min(1).max(CONTRACT_LIMITS.summaryChars);
 const issue = z.number().int().positive();

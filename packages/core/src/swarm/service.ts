@@ -30,7 +30,13 @@ import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
 import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
-import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, purgeGitHubSignIns } from './github-access.js';
+import {
+  createGitHubAccess,
+  type GitHubAccessOptions,
+  type GitHubView,
+  type LimitRepository,
+  purgeGitHubSignIns,
+} from './github-access.js';
 import { type AccessLoss, accessUnchanged, revokeInstallation } from './github-installation.js';
 import { createHandover } from './handover.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
@@ -386,6 +392,8 @@ export interface LimitsView {
   apps: ({ clientId: string } & SpendLimits)[];
   repositories?: ({ repositoryId: number } & SpendLimits)[];
   projects?: ({ projectRepositoryIds: number[] } & SpendLimits)[];
+  /** Present only on the trusted account page when the GitHub connector is configured. */
+  repositoryLookup?: true;
   /** Changes with every change of a limit. */
   version: number;
   /** The page where the person raises or removes a limit; null when this gateway has none. */
@@ -442,6 +450,7 @@ interface Viewer {
   filter: RunFilter;
   access: RunAccess;
   decides: boolean;
+  repositoryLookup?: true;
 }
 
 /**
@@ -608,7 +617,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       );
     }
     const owner = principal.subject;
-    return { owner, filter: { owner }, access: { as: 'owner', owner }, decides: true };
+    return {
+      owner,
+      filter: { owner },
+      access: { as: 'owner', owner },
+      decides: true,
+      ...(deps.github?.connector && { repositoryLookup: true as const }),
+    };
   }
 
   /** The owner on the console, or else an agent holding `scope`. */
@@ -1020,7 +1035,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       : null;
   }
 
-  async function limitsOf({ owner, decides, filter }: Viewer): Promise<LimitsView> {
+  async function limitsOf({ owner, decides, filter, repositoryLookup }: Viewer): Promise<LimitsView> {
     const at = now();
     const clientId = filter.client?.clientId;
     const allowance = await store.allowance(owner, at, operator, '', clientId);
@@ -1038,6 +1053,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       monthEndsAt: monthOf(at).to,
       ...(clientId ? { clientId } : {}),
       apps: await store.clientLimits(owner, clientId),
+      ...(repositoryLookup && { repositoryLookup }),
       ...(decides
         ? { repositories: await store.repositoryLimits(owner), projects: await store.projectLimits(owner) }
         : {}),
@@ -1836,6 +1852,31 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'controls.read', viewer);
       return ok(await controlsOf(viewer.owner));
+    },
+
+    /** Authorize before metering a lookup, so a different app cannot exhaust the account page's quota. */
+    async limitsRepositoryReader(
+      principal: Principal | undefined,
+    ): Promise<SwarmResult<(repository: string) => Promise<SwarmResult<LimitRepository>>>> {
+      const viewer = accountGate(principal);
+      const action = 'limits.resolve';
+      if ('ok' in viewer || !principal) return refused(principal, action, 'ok' in viewer ? viewer : notFound());
+      if (!github || !viewer.repositoryLookup)
+        return refused(
+          principal,
+          action,
+          fail('coding_unavailable', 'This gateway is not set up to work on repositories'),
+        );
+      return ok(async (repository: string) => {
+        const resolved = await github.limitRepository(viewer.owner, repository);
+        if (!resolved.ok) return refused(principal, action, resolved);
+        await audit.record(principal, {
+          action: 'swarm.limits.resolve',
+          outcome: 'success',
+          detail: { repositoryId: resolved.value.repositoryId },
+        });
+        return resolved;
+      });
     },
 
     /** The limits that apply to the owner's next run. */

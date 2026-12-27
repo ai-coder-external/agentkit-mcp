@@ -28558,6 +28558,102 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /swarm/limits/resolve:
+    post:
+      operationId: resolveSwarmLimitRepository
+      tags:
+        - swarm-owner
+      summary: "Verify a GitHub repository for a spending limit on the account page"
+      description: "Only for a person signed in directly with the account client (`SWARM_LIMITS_CLIENT_ID`). Uses the connected GitHub account to verify current push permission and App access. Returns only the canonical name and numeric ID. Reads no issue and changes no limits. Up to 60 lookups a minute and 1,000 a UTC day per owner."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmResolveLimitRepositoryRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmLimitRepository"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - repository_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `branch_not_found`, `coding_unavailable`, `github_not_connected`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - branch_not_found
+            - coding_unavailable
+            - github_not_connected
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "swarm:manage"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - swarm_repository_lookup
   /swarm/limits/lower:
     post:
       operationId: lowerSwarmLimits
@@ -31839,6 +31935,10 @@ components:
     SwarmLimits:
       type: object
       properties:
+        repositoryLookup:
+          description: "Only for the trusted account page with a configured GitHub connector. The owner may still need to connect GitHub."
+          type: boolean
+          const: true
         perRunMicros:
           anyOf:
             - type: integer
@@ -32019,6 +32119,10 @@ components:
     SwarmLimitsLowered:
       type: object
       properties:
+        repositoryLookup:
+          description: "Only for the trusted account page with a configured GitHub connector. The owner may still need to connect GitHub."
+          type: boolean
+          const: true
         perRunMicros:
           anyOf:
             - type: integer
@@ -32231,6 +32335,20 @@ components:
         - simulated
         - workingRuns
         - message
+      additionalProperties: false
+    SwarmLimitRepository:
+      type: object
+      properties:
+        repository:
+          type: string
+          maxLength: 201
+          pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+        repositoryId:
+          type: integer
+          exclusiveMinimum: 0
+      required:
+        - repository
+        - repositoryId
       additionalProperties: false
     SwarmGitHub:
       type: object
@@ -51207,6 +51325,17 @@ components:
         - perRunMicros
         - perDayMicros
         - version
+      additionalProperties: false
+    SwarmResolveLimitRepositoryRequest:
+      type: object
+      properties:
+        repository:
+          type: string
+          maxLength: 201
+          pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+          description: "GitHub owner/name"
+      required:
+        - repository
       additionalProperties: false
     SwarmGitHubConnectRequest:
       type: object

@@ -10,7 +10,17 @@ import { SWARM_CAPABILITIES } from '../../src/swarm/limits.js';
 import { inputsFor } from '../../src/swarm/terms.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { createGitHubFake } from './github-fake.js';
-import { agent, CONSOLE, code, createSwarmHarness, owner, SWARM_ON, task, value } from './swarm-harness.js';
+import {
+  ACCOUNT_PAGE,
+  agent,
+  CONSOLE,
+  code,
+  createSwarmHarness,
+  owner,
+  SWARM_ON,
+  task,
+  value,
+} from './swarm-harness.js';
 
 const ORIGIN = 'https://gw.test';
 const REPOSITORY = { repository: 'acme/app' };
@@ -675,18 +685,178 @@ describe('runs on a named repository', () => {
 });
 
 describe('GitHub over MCP and REST', () => {
-  async function createSurface(settings: Record<string, string> = { SWARM_GITHUB_ENABLED: 'true' }) {
+  async function createSurface(
+    settings: Record<string, string> = { SWARM_GITHUB_ENABLED: 'true' },
+    connector = true,
+    now = Date.now,
+  ) {
     const { fake, link } = await createSwarmHarness();
     const github = createGitHubFake();
     const gateway = await createGatewayHarness(
       { ...SWARM_ON, ...settings },
       {},
-      { extraModules: [createSwarmModule({ runtime: link.runtime, github: github.connector })] },
+      {
+        extraModules: [
+          createSwarmModule({ runtime: link.runtime, ...(connector && { github: github.connector }), now }),
+        ],
+      },
     );
     const agentToken = await gateway.token('swarm:read swarm:run');
     const ownerToken = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
     return { ...gateway, fake, github, agentToken, ownerToken };
   }
+
+  const lookup = '/swarm/limits/resolve';
+  const limits = '/swarm/limits';
+  async function accountSurface() {
+    const at = Date.now();
+    const s = await createSurface(undefined, true, () => at);
+    const page = await s.token('mcp:manage', 'user-1', ACCOUNT_PAGE);
+    const resolve = (name = 'acme/app') => s.api('POST', lookup, page, { repository: name });
+    const connect = async () => {
+      const { url } = (await s.api('POST', '/swarm/github/connect', s.ownerToken, {})).json;
+      expect((await s.api('POST', '/swarm/github/complete', s.ownerToken, s.github.signIn(url, 101))).status).toBe(200);
+    };
+    return { ...s, page, resolve, connect };
+  }
+
+  it('verifies an account repository against live push access without fetching issues or starting work', async () => {
+    const s = await accountSurface();
+    const check = vi.spyOn(s.github.connector, 'resolve');
+    const before = (await s.api('GET', limits, s.page)).json;
+    expect(before.repositoryLookup).toBe(true);
+    expect((await s.resolve()).json.error).toBe('github_not_connected');
+    expect(check).not.toHaveBeenCalled();
+    await s.connect();
+    const verified = await s.resolve();
+    expect(verified.status).toBe(200);
+    expect(verified.json).toEqual({ repository: 'acme/app', repositoryId: 7001 });
+    expect(check).toHaveBeenCalledExactlyOnceWith({
+      userId: 101,
+      repository: 'acme/app',
+      issue: null,
+      baseBranch: null,
+    });
+    s.github.app.push.clear();
+    expect((await s.resolve()).json.error).toBe('repository_not_allowed');
+    expect((await s.api('GET', limits, s.page)).json).toEqual(before);
+    for (const table of ['swarm_runs', 'swarm_ledger', 'swarm_approvals']) {
+      expect((await s.db.prepare(`SELECT * FROM ${table}`).all()).results).toEqual([]);
+    }
+    const audit = (
+      await s.db
+        .prepare("SELECT outcome, detail FROM audit_events WHERE action = 'swarm.limits.resolve' ORDER BY rowid")
+        .all<{ outcome: string; detail: string }>()
+    ).results;
+    expect(audit.map(({ outcome, detail }) => [outcome, JSON.parse(detail)])).toEqual([
+      ['denied', { reason: 'github_not_connected' }],
+      ['success', { repositoryId: 7001 }],
+      ['denied', { reason: 'repository_not_allowed' }],
+    ]);
+    const saved = await s.api('PUT', limits, s.page, {
+      repositoryId: 7001,
+      version: before.version,
+      perRunMicros: 1_000_000,
+      perDayMicros: null,
+    });
+    expect(saved.json.repositoryLookup).toBe(true);
+  });
+
+  it('offers and charges lookup only for the direct account client with the right scope', async () => {
+    const s = await accountSurface();
+    await s.connect();
+    for (const who of [s.agentToken, s.ownerToken]) {
+      expect((await s.api('GET', limits, who)).json).not.toHaveProperty('repositoryLookup');
+      expect((await s.api('POST', lookup, who, REPOSITORY)).json.error).toBe('insufficient_scope');
+    }
+    for (const who of [
+      await s.token('mcp:manage', 'user-1', CONSOLE),
+      await s.token('mcp:manage'),
+      await s.token('mcp:manage mcp:invoke', 'user-1', ACCOUNT_PAGE),
+      await s.token('mcp:manage swarm:run', 'user-1', ACCOUNT_PAGE),
+      await s.token('mcp:manage swarm:manage', 'user-1', ACCOUNT_PAGE),
+    ]) {
+      const refused = await s.api('POST', lookup, who, REPOSITORY);
+      expect([refused.status, refused.json.error]).toEqual([403, 'separation_of_duties']);
+    }
+    expect((await s.api('POST', lookup, undefined, REPOSITORY)).status).toBe(401);
+    for (const body of [
+      {},
+      { repository: 'acme' },
+      { repository: '../app' },
+      { repository: 'acme/..' },
+      { repository: 'https://github.com/acme/app' },
+      { ...REPOSITORY, issue: 1 },
+      { ...REPOSITORY, repositoryId: 1 },
+      { ...REPOSITORY, baseBranch: 'main' },
+    ]) {
+      expect((await s.api('POST', lookup, s.page, body)).status).toBe(400);
+    }
+    expect(s.github.state.calls).not.toContain('resolve');
+    expect(
+      (await s.db.prepare("SELECT * FROM rate_limit_counters WHERE bucket='swarm_repository_lookup'").all()).results,
+    ).toHaveLength(0);
+    expect(
+      (await s.api('POST', lookup, await s.token('mcp:manage', 'user-2', ACCOUNT_PAGE), REPOSITORY)).json.error,
+    ).toBe('github_not_connected');
+  });
+
+  it('keeps the repository lookup closed to delegated and service principals', async () => {
+    const h = await createHarness();
+    for (const kind of ['service', 'delegated'] as const) {
+      const reader = await h.service.limitsRepositoryReader(
+        owner({ clientId: ACCOUNT_PAGE, scopes: ['mcp:manage'], kind }),
+      );
+      expect(code(reader)).toBe('principal_not_allowed');
+    }
+    expect(h.github.state.calls).toEqual([]);
+  });
+
+  it('does not advertise repository lookup without both the feature and a connector', async () => {
+    for (const s of [await createSurface({}), await createSurface(undefined, false)]) {
+      const page = await s.token('mcp:manage', 'user-1', ACCOUNT_PAGE);
+      expect((await s.api('GET', limits, page)).json).not.toHaveProperty('repositoryLookup');
+      expect((await s.api('POST', lookup, page, REPOSITORY)).json.error).toBe('coding_unavailable');
+      expect(s.github.state.calls).toEqual([]);
+    }
+  });
+
+  it('refuses an unexpected repository or issue and never forwards a connector error', async () => {
+    const s = await accountSurface();
+    await s.connect();
+    const original = s.github.connector.resolve;
+    const check = vi.spyOn(s.github.connector, 'resolve');
+    check.mockImplementationOnce((request) => original({ ...request, issue: 12 }));
+    expect((await s.resolve()).json.error).toBe('github_unavailable');
+    check.mockImplementationOnce((request) => original({ ...request, repository: 'acme/app' }));
+    expect((await s.resolve('other/app')).json.error).toBe('github_unavailable');
+    check.mockResolvedValueOnce({
+      ok: false,
+      reason: 'installation_suspended',
+      error: { message: 'private account name' },
+    });
+    const denied = await s.resolve();
+    expect(denied.status).toBe(403);
+    expect(JSON.stringify(denied.json)).not.toContain('private account name');
+  });
+
+  it('limits account lookups separately from setting limits and refuses before GitHub', async () => {
+    const s = await accountSurface();
+    await s.connect();
+    expect((await s.resolve()).status).toBe(200);
+    await s.db
+      .prepare("UPDATE rate_limit_counters SET count=60 WHERE bucket='swarm_repository_lookup' AND window_ms=60000")
+      .run();
+    const limited = await s.resolve();
+    expect([limited.status, limited.json.error]).toEqual([429, 'rate_limited']);
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(s.github.state.calls.filter((call) => call === 'resolve')).toHaveLength(1);
+    const seen = (await s.api('GET', limits, s.page)).json;
+    expect(
+      (await s.api('PUT', limits, s.page, { version: seen.version, perRunMicros: 1_000_000, perDayMicros: null }))
+        .status,
+    ).toBe(200);
+  });
 
   it('connects in the console and then lets the agent name a repository', async () => {
     const s = await createSurface();
