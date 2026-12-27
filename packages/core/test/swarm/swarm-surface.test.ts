@@ -23,6 +23,7 @@ const LISTS_MOST = {
   SWARM_GITHUB_ENABLED: 'true',
   SWARM_ISSUES_PER_RUN: '10',
   SWARM_TOOLS_ENABLED: 'true',
+  SWARM_SKILLS_ENABLED: 'true',
   ARTIFACTS_ENABLED: 'true',
   MCP_FILE_TRANSFER_ENABLED: 'true',
   MCP_TASKS_ENABLED: 'true',
@@ -308,7 +309,9 @@ describe('Swarm over MCP and REST', () => {
     expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThanOrEqual(LISTING_TOKENS - LISTING_ROOM);
     // No fixed default: without an amount, the limits decide.
     for (const name of ['swarm_preview', 'swarm_start']) {
-      const schema = swarm.find((tool) => tool.name === name)?.inputSchema.properties?.capMicros;
+      const fields = swarm.find((tool) => tool.name === name)?.inputSchema.properties;
+      expect(fields, name).toMatchObject({ skills: { type: 'array' }, tools: { type: 'array' } });
+      const schema = fields?.capMicros;
       expect(schema, name).not.toHaveProperty('default');
       expect(schema, name).toMatchObject({
         description: expect.stringMatching(/Left out: what their limits leave, or no limit/),

@@ -32,7 +32,7 @@ Links do not open? Use `skills_read`, like `skill://swarm/references/messages.md
 ## Start
 
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result, unless the person asked for a fresh one.
-2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. Details: [code](references/planning.md#coding), [several issues or tasks](references/several-issues.md), [skills and tools](references/skills-and-tools.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
+2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. Details: [code](references/planning.md#coding), [several issues or tasks](references/several-issues.md), [skills and tools](references/skills-and-tools.md). Linked tasks share findings and ask questions. Waiting is free and ends by itself. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview). Tell the person `plan`, if there is one.
 4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
 5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`.
@@ -70,7 +70,7 @@ To lower a spending limit, use [`swarm_limits`](references/budget.md#limits) whe
 ## What it can do today
 
 - One run at a time, in at most one repository. No schedules.
-- It works at most 2 hours, with several issues at most 8. Results stay readable until the time in `content.availableUntil`: name it, never one from memory.
+- It works at most 2 hours, with several issues or research tasks at most 8. Results stay readable until the time in `content.availableUntil`: name it, never one from memory.
 - Costs are simulated, but limits count. They cover AI model and workspace time.
 - [Private runs](references/files.md#private-runs) are refused: no model is approved for them yet.
 - Coding can end in a [draft pull request](references/planning.md). No merges, no messages. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.

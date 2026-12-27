@@ -13,9 +13,9 @@ For several issues or research tasks, see [several-issues.md](several-issues.md)
 
 ## Research
 
-`profile` `research` is the preset. It searches and reads public web pages. It takes no `repository`, cannot sign in anywhere. Of the person's own documents it sees only what you attach.
+`profile` `research` is the preset. It takes no `repository`. It can read attached files and, where available, search and read public web pages. With [connected tools](skills-and-tools.md#connected-tools) it can read the private data those tools return and has no web tools.
 
-`swarm_preview` says who receives the search terms and what a search costs, or that the web is not available here: tell the person before you start, and do not promise sources then. A finished run has report.md (findings with source ids, contradictions, missing evidence) and sources.json among its [files](files.md#fetch-files). Hand over what the report marks as unsupported or missing, too. A source id shows where to look; nobody checked that the page says it.
+Without connected tools, `swarm_preview` says who receives the search terms and what a search costs, or that the web is not available here: tell the person before you start, and do not promise sources then. A finished web research run has report.md (findings with source ids, contradictions, missing evidence) and sources.json among its [files](files.md#fetch-files). Hand over what the report marks as unsupported or missing, too. A source id shows where to look; nobody checked that the page says it.
 
 ```json
 {
@@ -88,7 +88,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 `blockedBy` tells why a start would be refused now. For a repository, the last two can come as a refusal with the same code instead:
 
-- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours, or 8 with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
+- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours, or 8 with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm, or all their agents. Only they can allow new runs, in the console.
 - `app_stopped`: the person stopped this app. Only they can allow it again, on the Swarm page of the console.
 

@@ -22,7 +22,13 @@ import {
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
-import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
@@ -5664,7 +5670,7 @@ describe('messages between linked tasks', () => {
   });
 
   it('reserves and charges a delivered message as input of the model call that shows it', async () => {
-    const marker = 'The parser drops tabs';
+    const marker = 'Tabs are lost...'.repeat(8);
     let runId = '';
     plays({
       a: async (context) => {
@@ -5696,18 +5702,16 @@ describe('messages between linked tasks', () => {
     // The reservation is for exactly what the model was shown, the message included.
     const { entry } = must(resolveModel(run.model, undefined, env));
     const worst = worstCase(entry, shown);
-    const without = worstCase(entry, {
-      ...shown,
-      messages: shown.messages.filter((message) => message.role !== 'toolResult'),
-    });
+    // Replay the very same input without just the finding, keeping the shell result and its envelope.
+    const without = JSON.parse(JSON.stringify(shown).replace(marker, '')) as TranscriptContext;
     expect(calls[1]?.reserved).toBe(worst.micros);
-    expect(worst.micros).toBeGreaterThan(without.micros);
-    // And what is settled counts it: the second call has more input than the first, cached or not.
-    const [before = 0, after = 0] = calls.map(({ usage }) => {
-      const { inputUnits, cachedInputUnits } = JSON.parse(usage) as Record<string, number>;
-      return (inputUnits ?? 0) + (cachedInputUnits ?? 0);
-    });
-    expect(after - before).toBeGreaterThan(marker.length / 4);
+    expect(worst.micros).toBeGreaterThan(worstCase(entry, without).micros);
+    const control = fauxProvider();
+    control.setResponses([say('Read it')]);
+    const { usage } = await control.provider.streamSimple(control.getModel(), without).result();
+    const { inputUnits, cachedInputUnits } = JSON.parse(calls[1]?.usage ?? '{}');
+    // The faux provider counts one token per four characters, including cached input.
+    expect(inputUnits + cachedInputUnits).toBe(usage.input + usage.cacheRead + usage.cacheWrite + marker.length / 4);
     expect(calls[1]?.actual).toBeGreaterThan(0);
   });
 

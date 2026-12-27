@@ -106,13 +106,13 @@ of the caller's own connected servers that only read, for example "check the ope
 
 ## Turn it off or roll back
 
-| To stop                          | Do                                                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Your own runs, at once           | **Stop everything** on the console's Swarm page                                                                    |
-| Previews                         | Set `PREVIEWS` on the runtime to anything but `on` ([previews](release-and-deploy.md#previews-on-staging))         |
-| Publishing to GitHub             | Suspend the App installation ([GitHub roll back](../apps/swarm-github/README.md#roll-back))                        |
-| Swarm on the gateway             | Cancel running runs first, then remove `SWARM_GITHUB_ENABLED` and `SWARM_ENABLED` together and redeploy or restart |
-| Agents, when the gateway is gone | [Operate the runtime](../apps/swarm-runtime/README.md#operate-it): remove the model keys and deploy                |
+| To stop                          | Do                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Your own runs, at once           | **Stop everything** on the console's Swarm page                                                                     |
+| Previews                         | Set `PREVIEWS` on the runtime to anything but `on` ([previews](release-and-deploy.md#previews-on-staging))          |
+| Publishing to GitHub             | Suspend the App installation ([GitHub roll back](../apps/swarm-github/README.md#roll-back))                         |
+| Swarm on the gateway             | Cancel running runs first, then [remove all dependent settings](release-and-deploy.md#swarm-on-staging) and restart |
+| Agents, when the gateway is gone | [Operate the runtime](../apps/swarm-runtime/README.md#operate-it): remove the model keys and deploy                 |
 
 Turning Swarm off only hides runs: the runtime works on until their deadline or cap. Previews, GitHub rules
 and the order for removing each are in [release and deploy](release-and-deploy.md#swarm-on-staging), written
@@ -156,11 +156,12 @@ the model provider, search and Cloudflare bill you, and a doubled model request 
    | `SWARM_CI_FIX_ENABLED`          | Keep the right to fix their draft; cancel them to end it |
    | `SWARM_GITHUB_TRIGGERS_ENABLED` | Go on; GitHub events start nothing new                   |
 
-   `SWARM_ISSUES_PER_RUN=1` stops new requests with several issues or tasks.
-4. **Let running runs end, or stop them.** A run works at most 2 hours, or 8 with several issues. Their owners
+   `SWARM_ISSUES_PER_RUN=1` limits new runs to one assignment. An adaptive request can still list several and start one.
+4. **Let running runs end, or stop them.** A run works at most 2 hours, or 8 with several issues or research tasks. Their owners
    can cancel them in the console. For an isolation failure or runaway cost do not wait: see
    [turn it off](#turn-it-off-or-roll-back), and remove the model keys on the runtime
-   ([Operate it](../apps/swarm-runtime/README.md#operate-it)) to stop everyone's agents.
+   ([Operate it](../apps/swarm-runtime/README.md#operate-it)) to stop everyone's agents. On staging, use
+   `--env staging` for every command, including those in the runtime guide.
 5. **Turn Swarm off last**, after the runs ended, because doing so hides them.
 
 A new price or model is a code change: a price change needs a new price version and the runtime deployed first

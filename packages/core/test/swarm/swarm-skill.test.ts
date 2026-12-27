@@ -337,7 +337,9 @@ ${entries.join('')}};
     expect(file('SKILL.md')).toContain(poll);
     expect(file('references/monitoring.md')).toContain(poll);
     expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
-    expect(file('SKILL.md')).toContain(`with several issues at most ${SWARM_LIMITS.team.runMs / 3_600_000}.`);
+    expect(file('SKILL.md')).toContain(
+      `with several issues or research tasks at most ${SWARM_LIMITS.team.runMs / 3_600_000}.`,
+    );
     expect(section('references/planning.md', 'Limits')).toContain(`or ${SWARM_LIMITS.filesPerAgent} for each agent`);
     // The operator sets how long content stays, so the skill reads the time and never names one.
     expect(section('SKILL.md', 'What it can do today')).toContain('until the time in `content.availableUntil`');
@@ -949,7 +951,7 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain('normally at most');
       expect(text).toContain('A cancel can take some minutes');
       expect(text).toContain(
-        `or ${SWARM_LIMITS.team.runMs / 3_600_000} with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel`,
+        `or ${SWARM_LIMITS.team.runMs / 3_600_000} with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel`,
       );
       expect(text).toContain('whoever runs the gateway has to check the Swarm service');
     }

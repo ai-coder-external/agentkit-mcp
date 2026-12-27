@@ -4,7 +4,7 @@ A gateway lists the inputs `skills` and `tools` of `swarm_preview` and `swarm_st
 
 ## Skills
 
-`skills` holds skill URIs, taken from `skills_list_available` or `skills_search`; this app needs `skills:read`. Only skills that come with the gateway or are in the person's library can go in: not paid kit skills, and not this one. Their text goes to the model provider and gives the agent no new right. Left out, skills that the request names by their full name, and does not negate, are added. Send an empty list for none. `terms.files` in the preview shows what goes in; tell the person. Skills and attached files share the limits for attached files.
+`skills` holds skill URIs, taken from `skills_list_available` or `skills_search`; this app needs `skills:read`. Only skills that come with the gateway or are in the person's library can go in: not paid kit skills, and not this one. Their text goes to the model provider and gives the agent no new right. If you omit this input, the gateway may add up to three skills named in the request. For a one-word name, include the word “skill” next to it. Send an empty list for none. `terms.files` in the preview shows what goes in; tell the person. Skills and attached files share the limits for attached files.
 
 ## Connected tools
 

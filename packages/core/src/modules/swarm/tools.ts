@@ -150,7 +150,7 @@ export function registerSwarmTools(
       {
         title: 'Preview a Swarm run',
         description:
-          'Show its plan, its limit and whether a person is asked first. Free; starts nothing. Same input as swarm_start, without `idempotencyKey`.',
+          'Free plan, limit and approval check. Starts nothing. Same as swarm_start without `idempotencyKey`.',
         inputSchema: listedBriefly(inputs.preview),
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
@@ -165,7 +165,7 @@ export function registerSwarmTools(
       'swarm_status',
       {
         title: 'Check Swarm runs',
-        description: 'Read the state, progress and spend of one Swarm run. Without `runId`, list the latest.',
+        description: 'State, progress and spend. Omit `runId` for recent runs.',
         inputSchema: StatusInput,
         outputSchema: z.looseObject({ state: z.string().optional(), runs: z.array(RunOutput).optional() }),
         annotations: READS,
@@ -182,7 +182,7 @@ export function registerSwarmTools(
       'swarm_events',
       {
         title: 'Read Swarm run events',
-        description: 'Read what a Swarm run did, in order. `assignmentId` and `types`, like `activity`, narrow it.',
+        description: 'Ordered events. Filter by `assignmentId` or `types` (e.g. `activity`).',
         inputSchema: listedBriefly(EventsInput),
         outputSchema: z.looseObject({ events: z.array(z.unknown()), nextAfter: z.number() }),
         annotations: READS,
@@ -194,7 +194,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the summaries, files, drafts and spend of a finished Swarm run. For several issues, `outcome` has the next step of each. Fetch ready `files` with artifact_get by `artifactId`.',
+          'Finished run summaries, files, drafts and spend. For several issues, see next steps in `outcome`. Fetch ready `files` via artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
@@ -209,7 +209,7 @@ export function registerSwarmTools(
       {
         title: 'Spending limits',
         description:
-          'Read what Swarm runs may cost and what is left. An amount (1000000 = 1 USD) lowers that limit at once, only when the person asks, with your `clientId` for this app only. Only they can raise it, at `settingsUrl`.',
+          'Spending limits and headroom. Only if asked, lower a limit now (1000000 = 1 USD). Include your `clientId` to limit just this app. Only the owner can raise it at `settingsUrl`.',
         inputSchema: listedBriefly(LimitsToolInput),
         outputSchema: z.looseObject({ leftTodayMicros: z.number().nullable() }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -227,9 +227,9 @@ export function registerSwarmTools(
       {
         title: 'Start a Swarm run',
         description:
-          'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
-          'Starts at once within the spending limits. Otherwise answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
-          'Repeating never starts a second run.',
+          'Delegate a goal. Work continues after you disconnect.\n\n' +
+          'Starts within spending limits. On `approval_required`, relay `message`, then retry unchanged after approval. ' +
+          'Same key prevents duplicates.',
         inputSchema: listedPlainly(inputs.start),
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -250,7 +250,7 @@ export function registerSwarmTools(
       {
         title: 'Control a Swarm run',
         description:
-          'Pause, resume, cancel or steer a Swarm run you started, stop one of its issues for good, move one that has not started, or purge the content of a finished run.',
+          'Pause, resume, cancel or steer your run. Stop an issue permanently, reorder pending work or purge finished content.',
         inputSchema: listedPlainly(ControlToolInput),
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
