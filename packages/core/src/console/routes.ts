@@ -293,6 +293,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
       'actors',
       'perRunMicros',
       'perDayMicros',
+      'perMonthMicros',
       'expiresInDays',
       'activate',
       'updatesDraft',

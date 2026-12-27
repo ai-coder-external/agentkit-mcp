@@ -16,8 +16,8 @@ request from the internet that can lead to spending, and the text around it is w
    stays with `apps/swarm-github`, which gets no public route.
 2. **A person opts in one repository at a time**, on the console with `swarm:manage`, never an agent. The
    rule holds the owner, repository and installation ids, the owner's GitHub user id, the triggers, further
-   actors, the assignee, the limit for a run and for a day, the model (the profile is always coding), an
-   expiry of at most 90 days and the state: active, paused or revoked. Only the state changes; other
+   actors, the assignee, limits for each run and day, an optional monthly limit, the model and coding profile,
+   an expiry of at most 90 days and the state: active, paused or revoked. Only the state changes; other
    changes are a new rule. A request is a dry run with an estimate and a decision unless it says
    `activate`. One rule of a repository is live at a time, so two people never both pay for one label.
 3. **A triggered run is the owner's run**, under the client `github-trigger:<ruleId>`, and goes through the
@@ -25,7 +25,8 @@ request from the internet that can lead to spending, and the text around it is w
    operator's limits, the current push permission of the owner, earlier drafts. It is not a new way around
    an approval: the rule is what the person agreed to, the run can cost at most the rule's limit, and a
    start that would need a question is refused. It never creates an approval request. The statement that
-   stores the run also requires the rule to be active.
+   stores the run also requires the rule to be active and its matching reservation to exist. A refused
+   retry can release that reservation only if no parallel start has stored the run.
 4. **Actors are checked twice over.** The sender must be the owner's GitHub account or a login the rule
    names, and GitHub must say at that moment that this user id may push through the rule's installation.
    The connected account of the owner must still be the one the rule was made with.
@@ -41,8 +42,11 @@ request from the internet that can lead to spending, and the text around it is w
    than an hour. It is a duplicate once an outcome is stored with the digest; a request that died halfway
    is handled again, where the intent and the run's idempotency key prevent a second run. The delivery id
    header is not signed and decides nothing.
-8. **The day limit reserves the full limit of each intent** on the UTC day, in one statement. What a run
-   did not use is not given back that day.
+8. **A trigger reserves the full cap of each intent** against the UTC day and, if set, the UTC calendar
+   month in one statement. Both limits follow the owner and repository ID across rule changes. The rule
+   already allocated the whole amount, so even the owner cannot raise a triggered run's cap. Unused
+   amounts stay reserved through the period. Reservation metadata survives deletion of the run through
+   the end of the month, including for rules without a monthly limit in case a replacement adds one.
 9. **Failures are closed.** A wrong signature, an unknown shape or an unreachable GitHub starts nothing.
    A passing failure answers 503 and forgets the digest, so a redelivery from GitHub is handled. Nothing is
    queued: a trigger refused because another run works has to be sent again. A failing App (suspended,
@@ -99,7 +103,7 @@ on it unchanged. Comments already on issues stay.
 
 ## Consequences
 
-- Whoever may trigger can spend the owner's money up to the day limit.
+- Whoever may trigger can spend the owner's money up to the daily and optional monthly limits.
 - A disabled account or an ended grant stops a rule only after up to 14 days, not within a token lifetime:
   the gateway has no way to ask the authorization server about an account. Revoking the rule or
   disconnecting GitHub stops it at once.

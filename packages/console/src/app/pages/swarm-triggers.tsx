@@ -43,6 +43,7 @@ function NewRule({
   const [others, setOthers] = useState('');
   const [perRun, setPerRun] = useState(dollars(preset.perRun));
   const [perDay, setPerDay] = useState(dollars(preset.perDay));
+  const [perMonth, setPerMonth] = useState('');
   const [days, setDays] = useState<number>(DEFAULT_DAYS);
   /** The last dry run, with the form it was asked for: it counts only while the form still says that. */
   const [checked, setChecked] = useState<{ form: string; quote: SwarmTriggerQuote } | null>(null);
@@ -60,6 +61,7 @@ function NewRule({
   const actors = parseLogins(others);
   const run = parseLimit(perRun, null);
   const day = parseLimit(perDay, null);
+  const month = perMonth.trim() ? parseLimit(perMonth, null) : undefined;
   const problem =
     repository.trim() === ''
       ? 'Name a repository to go on.'
@@ -69,16 +71,26 @@ function NewRule({
           ? 'Choose at least one event.'
           : !actors
             ? 'Write GitHub names, separated by commas.'
-            : run === null || day === null
+            : run === null || day === null || month === null
               ? `Write each limit in dollars, at least ${formatCap(LIMIT_RANGE.smallest)}.`
               : day < run
                 ? 'The limit for a day must hold at least one run.'
-                : null;
+                : month !== undefined && month < run
+                  ? 'The limit for a month must hold at least one run.'
+                  : null;
 
   const rule =
-    problem || !name || !actors || run === null || day === null
+    problem || !name || !actors || run === null || day === null || month === null
       ? null
-      : { repository: name, triggers, actors, perRunMicros: run, perDayMicros: day, expiresInDays: days };
+      : {
+          repository: name,
+          triggers,
+          actors,
+          perRunMicros: run,
+          perDayMicros: day,
+          ...(month !== undefined && { perMonthMicros: month }),
+          expiresInDays: days,
+        };
   const form = JSON.stringify(rule);
   const quote = checked?.form === form ? checked.quote : null;
   useEffect(() => {
@@ -198,6 +210,16 @@ function NewRule({
             />
           </label>
           <label class="field">
+            <span class="field-label">Most in one month, in dollars (optional)</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              autocomplete="off"
+              value={perMonth}
+              onInput={(event: InputEvent) => edited(setPerMonth)(event.currentTarget.value)}
+            />
+          </label>
+          <label class="field">
             <span class="field-label">The rule ends after</span>
             <select value={days} onChange={(event: InputEvent) => edited(setDays)(Number(event.currentTarget.value))}>
               {END_CHOICES.map((choice) => (
@@ -231,13 +253,23 @@ function NewRule({
               ['Repository', name],
               ['One run', `up to ${formatCap(quote.estimate.perRunMicros)}`],
               [
-                'One day',
-                `up to ${formatCap(quote.estimate.perDayMicros)}, so ${quote.estimate.runsPerDay} ${quote.estimate.runsPerDay === 1 ? 'run' : 'runs'}`,
+                'One UTC day',
+                `up to ${formatCap(quote.estimate.perDayMicros)}, at most ${quote.estimate.runsPerDay} ${quote.estimate.runsPerDay === 1 ? 'run' : 'runs'}`,
+              ],
+              [
+                'One UTC month',
+                quote.estimate.perMonthMicros === undefined
+                  ? 'No monthly rule limit'
+                  : `up to ${formatCap(quote.estimate.perMonthMicros)}, ${formatCap(quote.estimate.reservedThisMonthMicros ?? 0)} already reserved`,
               ],
               ['Ends', date(Date.now() + days * 86_400_000)],
               ['Model', quote.estimate.model === 'deepseek-flash' ? 'DeepSeek Flash' : quote.estimate.model],
             ]}
           />
+          <p class="meta">
+            Each run counts in full for the day and month when the rule reserves its limit, even if it costs less or you
+            cancel. Earlier rules for this repository count too. You cannot raise a run’s limit once it starts.
+          </p>
           <p class="meta">
             {quote.updatesDraft
               ? 'It opens draft pull requests and, when their checks fail, may push up to two further commits to them. Nothing is merged or marked ready.'
@@ -290,7 +322,10 @@ function RuleCard({
             'Who may start it',
             [login ? `you (@${login})` : 'you', ...rule.actors.map((name) => `@${name}`)].join(', '),
           ],
-          ['Spends at most', `${formatCap(rule.perRunMicros)} a run, ${formatCap(rule.perDayMicros)} a day`],
+          [
+            'Spends at most',
+            `${formatCap(rule.perRunMicros)} a run, ${formatCap(rule.perDayMicros)} a day${rule.perMonthMicros === undefined ? '' : `, ${formatCap(rule.perMonthMicros)} a month`}`,
+          ],
           [over ? 'Ran until' : 'Ends', date(rule.expiresAt)],
         ]}
       />

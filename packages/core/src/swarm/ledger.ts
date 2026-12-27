@@ -1,12 +1,14 @@
 import { type BudgetHold, isMicros, type Micros, type Result, refuse, type SwarmBilling } from '@agentkit-mcp/swarm';
 import type { SqlDatabase } from '../store/sql.js';
 import { dayOf, monthOf, type OperatorLimits, operatorRoomSql, repositoryBudgetSql } from './spend-limits.js';
+import { TRIGGER_CLIENT_PREFIX } from './triggers/policy.js';
 
 /** Billing as the gateway uses it: the shared port, plus a person raising the cap of a held run. */
 export interface RunBilling extends SwarmBilling {
   /**
    * Extend the hold to `capMicros`. The same cap again changes nothing; a lower one is refused, and
-   * so is one that passes a limit of the operator for the day the run started on.
+   * so is one that passes a limit of the operator for the day the run started on. The full cap
+   * of a triggered run was already reserved, so it can never increase.
    */
   raise(input: RaiseInput): Promise<Result<{ hold: BudgetHold }>>;
 }
@@ -150,7 +152,9 @@ export class SimulatedLedger implements RunBilling {
            WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3
              ${
                within
-                 ? `AND ${operatorRoomSql({ ...period, cap: '?9', perOwner: '?10', perDay: '?11' })}
+                 ? `AND NOT EXISTS (SELECT 1 FROM swarm_runs
+               WHERE owner = ?1 AND id = ?2 AND client_id GLOB '${TRIGGER_CLIENT_PREFIX}*')
+             AND ${operatorRoomSql({ ...period, cap: '?9', perOwner: '?10', perDay: '?11' })}
              AND ${repositoryBudgetSql(period, { from: '?12', to: '?13' }, repository, { cap: '?9', verified })}`
                  : ''
              }`,

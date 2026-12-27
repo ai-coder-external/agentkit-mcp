@@ -62,6 +62,26 @@ Before rolling back to a gateway without repository limits, stop new starts for 
 cancel work that must stop. Leave the added table and ledger column in place. The older gateway
 ignores them, so keep starts stopped until a gateway that enforces the limits is back.
 
+## Limit automatic starts from GitHub
+
+When [GitHub issue triggers](adr/0070-github-events-start-swarm-runs.md) are enabled, open **Swarm →
+Work from GitHub** on the owner's console. Set a limit for each run and each day. Optionally add a
+monthly limit. With that limit, **Check what it would do** shows this month's reservations. Only the
+owner can turn the rule on. The same dry run through `POST /swarm/triggers` accepts, for example,
+`{"repository":"acme/app","perRunMicros":1000000,"perDayMicros":3000000,"perMonthMicros":10000000}`.
+Omit `perMonthMicros` to leave the rule without its own monthly limit. Account, app, repository and
+operator limits still apply.
+
+Each accepted start counts its full cap against the UTC day and calendar month of the reservation.
+Cancelling, spending less, removing the run or replacing the rule for the same owner and repository ID
+does not restore this allowance. A triggered run's cap cannot be raised. The console records
+`month_limit` if another full run would exceed the rule's monthly limit. The issue comment, if enabled,
+only says that a spending limit prevented the start. Amounts are simulated.
+
+Migration 0085 leaves existing rules without a monthly limit. Earlier reservations already deleted
+cannot be reconstructed. Before rolling back to an older gateway, disable issue starts and end active
+triggered runs. Keep starts disabled until the gateway enforces both limits again.
+
 ## Several issues in one run
 
 `SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in

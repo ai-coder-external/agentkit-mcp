@@ -21,6 +21,7 @@ import {
   type SpendLimits,
 } from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
+import { TRIGGER_CLIENT_PREFIX } from './triggers/policy.js';
 import { NEWLY_WAITS_SQL, toldSql, type WaitReason, waitingName } from './waits.js';
 
 /**
@@ -505,6 +506,15 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       const daySql = { owner: '?1', from: '?22', to: '?23', except: '?2' };
       const monthSql = { owner: '?1', from: '?29', to: '?30', except: '?2' };
       const { owner, clientId, grantId } = request.principal;
+      // A retry can give back an intent while this start waits. Only the same rule's full reservation
+      // may fund the insert, under the key built by intentRunKey. Interactive starts have no such rule.
+      const reservation = clientId.startsWith(TRIGGER_CLIENT_PREFIX)
+        ? `AND EXISTS (SELECT 1 FROM swarm_triggers t JOIN swarm_trigger_intents i
+               ON i.owner = t.owner AND i.repository_id = t.repository_id AND i.rule_id = t.id
+             WHERE t.owner = ?1 AND t.client_id = ?3 AND t.repository_id = ?34 AND t.installation_id = ?17
+               AND t.state = 'active' AND t.expires_at > ?13 AND t.per_run_micros = ?11
+               AND i.cap_micros = ?11 AND 'gh-' || i.repository_id || '-' || i.issue || '-' || i.generation = ?5)`
+        : '';
       const results = await commit(
         [
           db
@@ -527,6 +537,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                    AND expires_at > ?13 AND terms_digest = ?18 AND limits_version = ?19) END
                  AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ?1 AND ${WORKING}) < ?20
                  AND ${allowed('?1', '?3')}
+                 ${reservation}
                  AND ${limitsVersion('?1')} = ?19
                  AND (?27 IS NULL OR EXISTS
                    (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27

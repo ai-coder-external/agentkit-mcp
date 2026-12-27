@@ -575,11 +575,13 @@ describe('console API proxy', () => {
       actors: [],
       perRunMicros: 1,
       perDayMicros: 1,
+      perMonthMicros: 2,
       expiresInDays: 30,
       activate: false,
       updatesDraft: true,
     };
     expect(fields).toEqual(Object.keys(sent));
+    expect(bodyFieldsAllowed(JSON.stringify(sent), fields)).toBe(true);
     expect(bodyFieldsAllowed(JSON.stringify({ ...sent, assignee: 'somebody' }), fields)).toBe(false);
     expect(consoleChange('POST', '/api/v1/swarm/triggers/swt_1/revoke')?.fields).toEqual([]);
   });

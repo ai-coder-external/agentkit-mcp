@@ -360,6 +360,7 @@ function RunDetail({ id, files }: RunPageProps) {
   const tasks = tasksOf(run, result.last?.data);
   const several = tasks.length > 1;
   const needsMoney = needsBudget(run);
+  const canRaise = run.spend.capMicros !== null && run.spend.capMicros < raiseBound(run);
   const appStopped = controls.last?.data.stoppedApps.some(({ clientId }) => clientId === run.clientId);
   const busy = change.busy !== null;
   const locked = feed.connection === 'lost';
@@ -464,7 +465,10 @@ function RunDetail({ id, files }: RunPageProps) {
                     ))
                 : null}
               <p>
-                The next step could cost more than what is left of the limit. Raise it to continue, or stop the run.
+                The next step could cost more than what is left of the limit.{' '}
+                {canRaise
+                  ? 'Raise it to continue, or stop the run.'
+                  : 'You cannot raise this limit. You can stop the run.'}
               </p>
               <RaiseCap
                 key={run.spend.capMicros}
@@ -580,7 +584,7 @@ function RunDetail({ id, files }: RunPageProps) {
                 : 'Only the closing review works now.'}
             </p>
           ) : null}
-          {!ending && !locked && !needsMoney && run.spend.capMicros !== null ? (
+          {!ending && !locked && !needsMoney && canRaise && run.spend.capMicros !== null ? (
             <details class="swarm-more">
               <summary>Raise the limit</summary>
               <RaiseCap

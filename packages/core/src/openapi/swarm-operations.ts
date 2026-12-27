@@ -470,6 +470,7 @@ const SwarmTrigger = z.object({
   assignee: z.string(),
   perRunMicros: count(),
   perDayMicros: count(),
+  perMonthMicros: count().optional().describe('Optional monthly cap on GitHub requests for this repository'),
   model: z.string(),
   state: z.enum(['active', 'paused', 'revoked']),
   createdAt: time(),
@@ -495,6 +496,10 @@ const SwarmTriggerQuote = z.object({
   estimate: z.object({
     perRunMicros: count(),
     perDayMicros: count(),
+    perMonthMicros: count().optional(),
+    reservedThisMonthMicros: count()
+      .optional()
+      .describe('Caps already reserved for this owner and repository this UTC month'),
     runsPerDay: count(),
     model: z.string(),
     simulated,

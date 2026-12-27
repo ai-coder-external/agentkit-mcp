@@ -54,6 +54,7 @@ export async function smokeSwarmTriggers({ page, context, origin, secret, check,
   check(
     (await form.getByLabel('Most for one run, in dollars').inputValue()) === '2.00' &&
       (await form.getByLabel('Most in one day, in dollars').inputValue()) === '6.00' &&
+      (await form.getByLabel('Most in one month, in dollars').inputValue()) === '' &&
       (await form.getByLabel('The rule ends after').inputValue()) === '30',
     'a new rule comes with limits and an end date that work as they are',
   );
@@ -62,15 +63,34 @@ export async function smokeSwarmTriggers({ page, context, origin, secret, check,
     'nothing is sent without a repository',
   );
   await shoot('triggers-empty');
+  const posts = [];
+  const count = (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/console/api/v1/swarm/triggers') {
+      posts.push(request.postDataJSON().activate);
+    }
+  };
+  page.on('request', count);
   await tabTo('Repository');
   await page.keyboard.type('https://github.com/acme/shop');
+  await tabTo('Most in one month');
+  await page.keyboard.type('1');
+  check(
+    await form.getByRole('button', { name: 'Check what it would do' }).isDisabled(),
+    'a monthly limit must cover at least one run',
+  );
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('4');
   await press('Check what it would do');
   await page.getByRole('heading', { name: 'What would happen' }).waitFor();
   const quote = await page.locator('.swarm-rule-quote').textContent();
   check(
-    ['up to $2.00', 'up to $6.00, so 3 runs', 'DeepSeek', 'Issues: Read and write'].every((text) =>
-      quote.includes(text),
-    ),
+    [
+      'up to $2.00',
+      'up to $6.00, at most 2 runs',
+      'up to $4.00, $0.00 already reserved',
+      'DeepSeek',
+      'Issues: Read and write',
+    ].every((text) => quote.includes(text)),
     `the dry run shows the limits, the model and that no comment will appear (${quote})`,
   );
   check((await page.getByText('No rule yet.').count()) === 1, 'the dry run stores nothing');
@@ -79,6 +99,9 @@ export async function smokeSwarmTriggers({ page, context, origin, secret, check,
   const rules = page.getByRole('region', { name: 'Your rules' });
   await rules.getByRole('heading', { name: 'acme/shop' }).waitFor();
   check((await rules.getByText('On', { exact: true }).count()) === 1, 'the rule is on after “Turn on”');
+  page.off('request', count);
+  check(posts.length === 2 && posts[0] === false && posts[1] === true, 'one dry run and one activation only');
+  check((await rules.getByText('$4.00 a month', { exact: false }).count()) === 1, 'the rule kept its monthly limit');
   const said = 'The rule for acme/shop is on. It is listed under “Your rules”.';
   // The focus moves in an effect, after the next paint.
   check(

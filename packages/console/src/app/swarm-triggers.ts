@@ -60,8 +60,10 @@ export function ruleStatus(
 /** Why nothing started, as the person can act on it. */
 const REASONS: Record<string, string> = {
   day_limit: 'this rule’s limit for the day is used up',
+  month_limit: 'this rule’s limit for the month is used up',
   rate_limited: 'too many events arrived at once',
   rule_paused: 'the rule was paused',
+  rule_revoked: 'the rule was ended',
   rule_expired: 'the rule had run out',
   owner_sign_in_needed: `you had not opened this console for ${SIGN_IN_DAYS} days`,
   owner_not_allowed: 'this gateway serves another account now',
@@ -109,6 +111,13 @@ export function decisionLine({ decision }: Pick<SwarmTriggerQuote, 'decision'>):
   if (blockedBy === 'run_limit') {
     return {
       text: 'Another run is working now. You can turn the rule on; events that arrive meanwhile start nothing.',
+      canActivate: true,
+    };
+  }
+  if (blockedBy === 'day_limit' || blockedBy === 'month_limit') {
+    const period = blockedBy === 'day_limit' ? 'day' : 'month';
+    return {
+      text: `You can turn this rule on. Earlier runs on this repository leave too little for another run this UTC ${period}.`,
       canActivate: true,
     };
   }
