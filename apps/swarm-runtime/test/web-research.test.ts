@@ -261,6 +261,48 @@ describe('research on the web', () => {
     expect(searched).toHaveLength(1);
   });
 
+  it('keeps what each of two research tasks found contradicting or missing, and lets the second read the first', async () => {
+    world.web = provider(() => ({ ok: true, hits: [hit('https://one.example/a'), hit('https://two.example/b')] }));
+    const told: string[] = [];
+    world.model = (context) => {
+      const isSecond = JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2');
+      const seen = results(context);
+      if (seen.length === 0) return use(call('web_search', { query: 'what is so' }));
+      // The second task gets the report of the first as a file of its result.
+      const file = /File: report (\S+)/.exec(JSON.stringify(context.messages))?.[1];
+      if (isSecond && seen.length === 1) return use(call('read_result', { file, offset: 0 }));
+      if (isSecond) told.push(JSON.stringify(seen.at(-1)));
+      const name = isSecond ? 'second' : 'first';
+      return use(
+        call('finish', {
+          summary: `The ${name} finding rests on the first source [S1].`,
+          completed: 'yes',
+          contradictions: `The ${name} task found that [S1] says 2 and [S2] says 3.`,
+          gaps: `The ${name} task found no figure for 2025.`,
+        }),
+      );
+    };
+    const run = request({
+      assignments: [
+        { ...exampleAssignment('issue-1'), target: null },
+        { ...exampleAssignment('issue-2', ['issue-1']), target: null },
+      ],
+    });
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    for (const [index, name] of ['first', 'second'].entries()) {
+      const report = done.assignments[index]?.artifacts.find(({ mediaType }) => mediaType.endsWith('name=report.md'));
+      const read = await client.files?.readFile(owner, run.runId, report?.id ?? '');
+      const text = new TextDecoder().decode(must(read as Result<{ content: Uint8Array }>).content);
+      expect(text).toContain(`## Contradictions\n\n- The ${name} task found that [S1] says 2 and [S2] says 3.`);
+      expect(text).toContain(`## Missing evidence\n\n- The ${name} task found no figure for 2025.`);
+      expect(text).not.toContain('[unsupported:');
+    }
+    expect(told.join()).toContain('The first task found that [S1] says 2 and [S2] says 3.');
+    expect(told.join()).toContain('The first task found no figure for 2025.');
+  });
+
   it('sends no further paid search once access is revoked', async () => {
     const search = gate();
     world.web = provider(async () => {

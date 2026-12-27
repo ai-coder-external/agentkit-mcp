@@ -2980,6 +2980,26 @@ describe('token and tool call limits of a run', () => {
   });
 });
 
+describe('a reader of events that is far behind', () => {
+  it('gets all of them after its cursor, never more in one answer than the contract allows', async () => {
+    const written = 2 * CONTRACT_LIMITS.eventsPerPage + 5;
+    const t = setup([...Array.from({ length: written }, (_, n): ScriptStep => ({ do: 'say', text: `${n}` })), DONE]);
+    await t.start();
+    const seen: number[] = [];
+    let lastSeq = 0;
+    do {
+      const after = seen.at(-1) ?? 0;
+      const page = await t.runtime.events(OWNER, RUN_ID, { after, limit: Number.MAX_SAFE_INTEGER });
+      if (!page.ok) throw new Error(page.error.code);
+      lastSeq = page.lastSeq;
+      expect(page.events.length).toBe(Math.min(CONTRACT_LIMITS.eventsPerPage, lastSeq - after));
+      seen.push(...page.events.map(({ seq }) => seq));
+    } while (seen.length < lastSeq);
+    expect(lastSeq).toBeGreaterThan(written);
+    expect(seen).toEqual(Array.from({ length: lastSeq }, (_, n) => n + 1));
+  });
+});
+
 describe('the messages the owner reads', () => {
   const linked = [
     exampleAssignment('a'),

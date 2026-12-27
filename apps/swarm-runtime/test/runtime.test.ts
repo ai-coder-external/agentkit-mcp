@@ -29,6 +29,7 @@ import { SwarmAgent } from '../src/agent-object.js';
 import { ContentStore, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
+import { resolveModel, worstCase } from '../src/models.js';
 import { SwarmRun } from '../src/run-object.js';
 import { messagesText } from '../src/tools.js';
 import { freshWorld, gate, noDelivery, openGates, world } from './worker.js';
@@ -1510,6 +1511,65 @@ describe('interruptions', () => {
       'cleanup',
     );
     expect(world.requests).toHaveLength(1);
+  });
+
+  /** The paid calls of a run, as its ledger has them. */
+  const paid = (runId: string) =>
+    runInDurableObject(runStub(runId), (_run, state) =>
+      state.storage.sql
+        .exec<{ call_id: string; state: string; actual: number }>(
+          `SELECT call_id, state, actual FROM swarm_call WHERE kind = 'model' ORDER BY rowid`,
+        )
+        .toArray(),
+    );
+  /** A coding run that has one answered model call and is paused. */
+  const pausedAfterOneCall = async (next: () => ReturnType<typeof say>) => {
+    const written = gate();
+    world.onWrite = written.wait;
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'one' }) : next());
+    const run = coding();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'pause' });
+    written.open();
+    await inState(run.runId, 'paused');
+    return run;
+  };
+
+  it('ends a paused run whose access is revoked, and starts nothing for it again', async () => {
+    const run = await pausedAfterOneCall(() => say('Never asked'));
+    const before = await paid(run.runId);
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'revoke' });
+    const done = await ended(run.runId);
+    expect(done).toMatchObject({ state: 'cancelled', reason: { code: 'access_revoked' } });
+    const resumed = await client.command(owner, run.runId, { kind: 'resume', commandId: crypto.randomUUID() });
+    expect(resumed.ok).toBe(false);
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    expect(world.requests).toHaveLength(1);
+    expect(await paid(run.runId)).toEqual(before);
+    expect(world.workspaces.size).toBe(0);
+  });
+
+  it('charges work done before a pause once, after the resume too', async () => {
+    const run = await pausedAfterOneCall(() => use('finish', { summary: 'Wrote it', completed: 'yes' }));
+    const before = await paid(run.runId);
+    expect(before).toMatchObject([{ state: 'settled' }]);
+    await command(run.runId, { kind: 'resume' });
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    const after = await paid(run.runId);
+    // One new call for the new work; the first one keeps its single row and price.
+    expect(world.requests).toHaveLength(2);
+    expect(after).toHaveLength(2);
+    expect(after[0]).toEqual(before[0]);
+    expect(new Set(after.map(({ call_id }) => call_id)).size).toBe(2);
+    expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0 });
+    expect(world.commands).toEqual([]);
   });
 });
 
@@ -5601,6 +5661,54 @@ describe('messages between linked tasks', () => {
     expect(logged.join('\n')).not.toContain('The helper is in');
     const mail = await client.mail?.messages(owner, run.runId, 'b', 0);
     expect(mail).toMatchObject({ ok: true, more: false, messages: [{ from: 'a', to: 'b', kind: 'finding' }] });
+  });
+
+  it('reserves and charges a delivered message as input of the model call that shows it', async () => {
+    const marker = 'The parser drops tabs';
+    let runId = '';
+    plays({
+      a: async (context) => {
+        if (toolResult(context)) return say('Sent it');
+        await begun('b');
+        return use('send_message', { kind: 'finding', text: marker, to: 'b' });
+      },
+      b: async (context) => {
+        if (toolResult(context)) return say('Read it');
+        await received(runId, 'b');
+        return look();
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    await submit(run);
+    expect((await ended(runId)).state).toBe('completed');
+    const [, shown] = requestsOf('b') as [TranscriptContext, TranscriptContext];
+    expect(toolResult(shown)).toContain(marker);
+    const calls = await runInDurableObject(runStub(runId), (_run, state) =>
+      state.storage.sql
+        .exec<{ reserved: number; actual: number; usage: string }>(
+          `SELECT reserved, actual, usage FROM swarm_call
+           WHERE assignment_id = 'b' AND kind = 'model' AND state = 'settled' ORDER BY rowid`,
+        )
+        .toArray(),
+    );
+    expect(calls).toHaveLength(2);
+    // The reservation is for exactly what the model was shown, the message included.
+    const { entry } = must(resolveModel(run.model, undefined, env));
+    const worst = worstCase(entry, shown);
+    const without = worstCase(entry, {
+      ...shown,
+      messages: shown.messages.filter((message) => message.role !== 'toolResult'),
+    });
+    expect(calls[1]?.reserved).toBe(worst.micros);
+    expect(worst.micros).toBeGreaterThan(without.micros);
+    // And what is settled counts it: the second call has more input than the first, cached or not.
+    const [before = 0, after = 0] = calls.map(({ usage }) => {
+      const { inputUnits, cachedInputUnits } = JSON.parse(usage) as Record<string, number>;
+      return (inputUnits ?? 0) + (cachedInputUnits ?? 0);
+    });
+    expect(after - before).toBeGreaterThan(marker.length / 4);
+    expect(calls[1]?.actual).toBeGreaterThan(0);
   });
 
   it('counts only what the runtime delivered as shown, also after a restart', async () => {
