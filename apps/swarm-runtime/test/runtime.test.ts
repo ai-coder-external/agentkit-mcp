@@ -35,7 +35,7 @@ import { SwarmAgent } from '../src/agent-object.js';
 import { ContentStore, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
-import { resolveModel, worstCase } from '../src/models.js';
+import { PRIVATE_MODELS, resolveModel, worstCase } from '../src/models.js';
 import { SwarmRun } from '../src/run-object.js';
 import { messagesText } from '../src/tools.js';
 import { freshWorld, gate, noDelivery, openGates, world } from './worker.js';
@@ -6563,6 +6563,62 @@ describe('files', () => {
     expect(JSON.stringify(world.requests[0])).not.toContain('read_input');
   });
 
+  it('checks private model approval again on resume before sending another turn', async () => {
+    world.model = () => use('request_approval', { action: 'Wait' });
+    const approved = vi.spyOn(PRIVATE_MODELS, 'has').mockImplementation(() => !!world.model);
+    const run = request({ privacy: 'private' });
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    approved.mockRestore();
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    await command(run.runId, {
+      kind: 'resolve_approval',
+      requestId: String(question?.data.requestId),
+      decision: 'denied',
+    });
+    expect((await ended(run.runId)).assignments[0]?.reason?.code).toBe('invalid_request');
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('exports a private patch without taking a snapshot, then forgets content and keeps the ledger', async () => {
+    // This isolate supplies only a scripted model. Neither shipped catalog entry has approval.
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'private.txt', content: 'temporary text' });
+    vi.spyOn(PRIVATE_MODELS, 'has').mockImplementation(() => !!world.model);
+    const run = coding({ privacy: 'private', goal: 'A private coding request' });
+    await submit(run);
+    const done = await ended(run.runId);
+    await quiet(run.runId);
+    expect(done.state).toBe('completed');
+    expect(world.snapshots).toBe(0);
+    const checkpoint = done.assignments[0]?.checkpoint;
+    expect(checkpoint?.snapshotId).toBeNull();
+    const patch = checkpoint?.patch;
+    if (!patch) throw new Error('Expected the portable patch');
+    const read = () => files.readFile(owner, run.runId, patch.id);
+    expect(new TextDecoder().decode(must(await read()).content)).toContain('temporary text');
+    const calls = () =>
+      runInDurableObject(runStub(run.runId), (_run, state) =>
+        state.storage.sql.exec('SELECT * FROM swarm_call ORDER BY 1').toArray(),
+      );
+    const charged = await calls();
+    expect(charged.length).toBeGreaterThan(0);
+    expect(await evidence(run.runId)).toEqual({ ...ALL_DELETED, snapshots: 'absent' });
+    expect(await read()).toMatchObject(refusal('not_found'));
+    const remaining = await dump(runStub(run.runId));
+    expect(remaining).not.toContain('temporary text');
+    expect(remaining).not.toContain(run.goal);
+    expect(await calls()).toEqual(charged);
+    if (!checkpoint) throw new Error('Expected a checkpoint');
+    const retry = coding({
+      privacy: 'private',
+      assignments: [
+        { ...exampleAssignment('issue-1'), checkpoint: { ...checkpoint, patch: null, snapshotId: 'saved' } },
+      ],
+    });
+    expect(await client.submit(retry)).toMatchObject(refusal('checkpoint_invalid'));
+  });
+
   it('hands out a result, then deletes everything and says so each time', async () => {
     world.model = (context) =>
       toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
@@ -6572,6 +6628,7 @@ describe('files', () => {
     const done = await ended(run.runId);
     await quiet(run.runId);
     const patch = done.assignments[0]?.checkpoint?.patch;
+    expect(world.snapshots).toBeGreaterThan(0);
     const read = (id = patch?.id ?? '', by: RunAccess = access) => files.readFile(by, run.runId, id);
     expect(new TextDecoder().decode(must(await read()).content)).toContain('the output');
     expect(await sha256Of(new TextDecoder().decode(must(await read()).content))).toBe(patch?.sha256);

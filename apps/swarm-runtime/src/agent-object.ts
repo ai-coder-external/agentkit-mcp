@@ -271,7 +271,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const registry = createRegistry();
       const attempt = this.attempt();
       if (attempt) {
-        const model = resolveModel(attempt.model, attempt.owner, this.env);
+        const model = resolveModel(attempt.model, attempt.owner, this.env, attempt.privacy);
         if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey));
         installTools(registry, this.toolHost(), attempt);
       }
@@ -475,7 +475,7 @@ export class SwarmAgent extends DurableObject<Env> {
       // Work the agent has ended needs no paid turn, unless there is something it has not read.
       const isDone = this.ownEnd() !== undefined && (this.isDelivering() || !this.hasUntold());
       if (this.outcome(attempt) || this.stopping(attempt) || isDone) return this.report(attempt, null);
-      const model = resolveModel(attempt.model, attempt.owner, this.env);
+      const model = resolveModel(attempt.model, attempt.owner, this.env, attempt.privacy);
       if (!model.ok) {
         this.end(failed(model.error));
         return this.report(attempt, null);
@@ -943,7 +943,7 @@ export class SwarmAgent extends DurableObject<Env> {
             result: { status: 'failed', error: swarmError('no_progress', 'The agent ended without an answer') },
           };
     }
-    const model = resolveModel(attempt.model, attempt.owner, this.env);
+    const model = resolveModel(attempt.model, attempt.owner, this.env, attempt.privacy);
     if (!model.ok) return failed(model.error);
     if (result.reason === 'interrupted' || result.reason === 'restart_limit') {
       return failed(swarmError('outcome_unknown', 'The agent was interrupted too often to go on'));
@@ -965,7 +965,7 @@ export class SwarmAgent extends DurableObject<Env> {
         await this.autosave(stop);
         const attempt = this.attempt();
         if (!attempt || this.outcome(attempt) || this.stopping(attempt)) return null;
-        const allowed = resolveModel(attempt.model, attempt.owner, this.env);
+        const allowed = resolveModel(attempt.model, attempt.owner, this.env, attempt.privacy);
         if (!allowed.ok) {
           this.end(failed(allowed.error));
           return null;
@@ -1403,7 +1403,9 @@ export class SwarmAgent extends DurableObject<Env> {
       installationId: attempt.installationId,
       capabilities: attempt.capabilities,
     };
-    const checkpoint = kv.get<Checkpoint>('checkpoint') ?? null;
+    const saved = kv.get<Checkpoint>('checkpoint') ?? null;
+    // Only the portable patch can be restored in private mode, even after a restart.
+    const checkpoint = attempt.privacy === 'private' && saved?.snapshotId ? { ...saved, snapshotId: null } : saved;
     const unanswered = kv.get<Opening>('opening');
     // Work that is written while the workspace opens is not part of what a loss took.
     const dirty = unanswered?.dirty ?? this.unsaved();
@@ -1624,7 +1626,7 @@ export class SwarmAgent extends DurableObject<Env> {
           baseSha: attempt.assignment.target?.baseSha ?? null,
           imageDigest: sandbox.imageDigest,
           patch: patch?.artifact ?? null,
-          snapshotId: await sandbox.snapshot(),
+          snapshotId: attempt.privacy === 'private' ? null : await sandbox.snapshot(),
           summary: summary.slice(0, CONTRACT_LIMITS.summaryChars),
           createdAt,
         };

@@ -110,6 +110,7 @@ export interface World {
   parked: Map<string, Map<string, string>>;
   stopped: string[];
   destroyed: string[];
+  snapshots: number;
   /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
   gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
   github: {
@@ -258,6 +259,7 @@ export function freshWorld(): World {
     parked: new Map(),
     stopped: [],
     destroyed: [],
+    snapshots: 0,
     gateway: { bound: true, calls: [], answer: ({ alias }) => ({ text: `answer of ${alias}`, isError: false }) },
     github: {
       connected: true,
@@ -531,6 +533,7 @@ export class FakeSandbox
     });
   }
   snapshot() {
+    world.snapshots += 1;
     return answer(async () => ({ snapshotId: null }));
   }
   /** Saves the files and ends the workspace, so what still runs reaches neither. */

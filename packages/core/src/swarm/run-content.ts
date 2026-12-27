@@ -920,6 +920,11 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       privacy === 'private'
         ? `Take the files out within ${content} after the run: then goal, results and files are deleted here, attached files included. A cancelled run is deleted at once and keeps no results.`
         : `Goal, results and files are deleted here after ${content}, logs after ${lasting(retention.logsMs)}.`,
+      ...(privacy === 'private' && terms.profile === 'coding'
+        ? [
+            'No workspace snapshots are taken. Recovery uses the last saved patch. Unsaved edits, processes and installed dependencies can be lost.',
+          ]
+        : []),
       privacy === 'private'
         ? `The runtime is asked to delete its copies as soon as the results are stored here; otherwise they expire within ${lasting(retention.runtimeMs)}.`
         : `The runtime deletes its record after ${lasting(retention.runtimeMs)}.`,
