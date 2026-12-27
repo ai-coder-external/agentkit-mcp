@@ -922,8 +922,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   ): Promise<boolean> {
     const { work, ready, asked, allowance } = input;
     const { terms, approval } = ready;
-    const at = now();
     const runId = `swr_${bareUuid()}`;
+    const digest = await digestOf(work, terms);
+    const connectedTools = terms.tools && deps.tools ? await deps.tools.seal(principal, terms.tools, runId) : undefined;
+    // A grant can expire during hashing or sealing. Re-resolve on the next attempt without taking a hold.
+    const at = now();
+    if (at >= firstGrantExpiry(terms)) return false;
     const request = runRequest(
       terms,
       { runId, principal: jobPrincipal(principal), approvalId: approval?.id ?? null, github: ready.github },
@@ -932,13 +936,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return store.insertRun(
       {
         request,
-        digest: await digestOf(work, terms),
+        digest,
         key: work.idempotencyKey,
         origin: input.origin,
         leaseId: crypto.randomUUID(),
         approval,
         askedId: asked?.id ?? null,
-        ...(terms.tools && deps.tools ? { connectedTools: await deps.tools.seal(principal, terms.tools, runId) } : {}),
+        ...(connectedTools ? { connectedTools } : {}),
         retention: terms.retention,
         files: terms.files,
         installationId: ready.installationId,
@@ -1344,7 +1348,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             ready = ok({ ...ready.value, terms: stored.value });
             if (plan.value.asks) {
               const { terms, installationId } = ready.value;
-              if (now() >= firstGrantExpiry(terms))
+              const digest = await digestOf(input, terms);
+              const at = now();
+              if (at >= firstGrantExpiry(terms))
                 return fail('tool_not_usable', 'An API Vault grant expired. Nothing was started');
               const id = `swa_${bareUuid()}`;
               await store.insertApproval(
@@ -1352,13 +1358,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                   principal: self,
                   id,
                   key,
-                  digest: await digestOf(input, terms),
+                  digest,
                   terms,
                   installationId,
                   checkingAt,
                   limitsVersion: allowance.owner.version,
                 },
-                now(),
+                at,
                 committed(principal, {
                   action: 'swarm.approval.request',
                   outcome: 'approval_required',
@@ -1378,8 +1384,6 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               continue;
             }
           }
-          if (now() >= firstGrantExpiry(ready.value.terms))
-            return fail('tool_not_usable', 'An API Vault grant expired. Nothing was started');
           const created = await create(
             principal,
             { work: input, origin, ready: ready.value, asked, allowance },

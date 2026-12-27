@@ -30,13 +30,14 @@ const OBJECT = { type: 'object' as const };
 interface SetupOptions {
   storage?: StorageFixture;
   intercept?: (request: Request) => Response | Promise<Response | undefined> | undefined;
+  sealLagMs?: number;
 }
 
 async function setup(
   extra: Record<string, string> = {},
   callback = true,
   callsPerMinute?: number,
-  { storage, intercept }: SetupOptions = {},
+  { storage, intercept, sealLagMs = 0 }: SetupOptions = {},
 ) {
   const env = { ...ON, ...extra };
   let ahead = 0;
@@ -49,21 +50,34 @@ async function setup(
   }
   const sent: string[] = [];
   let upstream: typeof fetch;
+  const loadGateway = contextLoader({
+    fetch: (input, init) => upstream(input, init),
+    resolver: stubResolver,
+    callWaitMs: 0,
+    now,
+    ...(callsPerMinute ? { rateLimits: { tool_call: [{ windowMs: 60_000, limit: callsPerMinute }] } } : {}),
+  });
   const module = createSwarmModule({
     runtime: fake.runtime,
     now,
     preset: APPROVED_PRESET,
-    ...(callback
-      ? {
-          gatewayContext: contextLoader({
-            fetch: (input, init) => upstream(input, init),
-            resolver: stubResolver,
-            callWaitMs: 0,
-            now,
-            ...(callsPerMinute ? { rateLimits: { tool_call: [{ windowMs: 60_000, limit: callsPerMinute }] } } : {}),
-          }),
+    gatewayContext: callback
+      ? async (services) => {
+          const ctx = await loadGateway(services);
+          if (!sealLagMs) return ctx;
+          return {
+            ...ctx,
+            vault: {
+              ...ctx.vault,
+              async sealData(data, binding, purpose) {
+                const sealed = await ctx.vault.sealData(data, binding, purpose);
+                if (binding.connectionId.startsWith('swr_')) ahead += sealLagMs;
+                return sealed;
+              },
+            },
+          };
         }
-      : {}),
+      : undefined,
   });
   const h = await createGatewayHarness(
     env,
@@ -178,9 +192,9 @@ async function addRest(h: Awaited<ReturnType<typeof setup>>, operations: Record<
   return id;
 }
 
-async function setupRestRead() {
+async function setupRestRead(sealLagMs = 0) {
   const rest = createFakeRest();
-  const h = await setup({ API_VAULT_ENABLED: 'true' }, true, undefined, { intercept: rest.handle });
+  const h = await setup({ API_VAULT_ENABLED: 'true' }, true, undefined, { intercept: rest.handle, sealLagMs });
   const id = await addRest(h, [{ name: 'read', method: 'GET', path: '/whoami', risk: 'read' }]);
   const base = `/connections/${id}`;
   const active = (await h.api('GET', `${base}/environments`, h.manager)).json.items[0];
@@ -589,6 +603,15 @@ describe('connected tools of a run', () => {
     expect(rest.count()).toBe(0);
   });
 
+  it('does not take a hold when the grant expires while sealing the run', async () => {
+    const { h, rest, preview } = await setupRestRead(6 * 60_000);
+    const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
+    expect((await h.start(h.work([{ connection, tool, grantRef }]))).json.code).toBe('tool_not_usable');
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_ledger')).toBe(0);
+    expect(rest.count()).toBe(0);
+  });
+
   it('cannot approve or start after a pending grant expires', async () => {
     const { h, rest, preview } = await setupRestRead();
     const { connection, tool, grantRef, grantExpiresAt } = (await preview()).json.terms.tools[0];
@@ -611,22 +634,31 @@ describe('connected tools of a run', () => {
     expect(rest.count()).toBe(0);
   });
 
-  it('binds a preview to the active environment even when another is subsequently approved', async () => {
-    const { h, rest, base, preview } = await setupRestRead();
-    const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
-    const other = await h.api('POST', `${base}/environments`, h.manager, {
-      name: 'other',
-      baseUrl: REST_BASE_URL,
-      active: true,
-    });
-    expect(other.status).toBe(201);
-    const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
-    const { fingerprint } = (await h.api('GET', `${base}/tools`, reviewer)).json.items[0];
-    expect((await h.api('PATCH', `${base}/tools/read`, reviewer, { approve: true, fingerprint })).status).toBe(200);
-    expect((await preview()).status).toBe(200);
-    expect((await h.start(h.work([{ connection, tool, grantRef }]))).json.code).toBe('tool_not_usable');
-    expect(rest.count()).toBe(0);
-  });
+  it.each(['before', 'after'])(
+    'refuses an environment approved %s start in place of the previewed one',
+    async (when) => {
+      const { h, rest, base, preview } = await setupRestRead();
+      const { connection, tool, grantRef } = (await preview()).json.terms.tools[0];
+      const work = h.work([{ connection, tool, grantRef }]);
+      const started = when === 'after' ? await h.start(work) : null;
+      const other = await h.api('POST', `${base}/environments`, h.manager, {
+        name: 'other',
+        baseUrl: REST_BASE_URL,
+        active: true,
+      });
+      expect(other.status).toBe(201);
+      const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
+      const { fingerprint } = (await h.api('GET', `${base}/tools`, reviewer)).json.items[0];
+      expect((await h.api('PATCH', `${base}/tools/read`, reviewer, { approve: true, fingerprint })).status).toBe(200);
+      expect((await preview()).status).toBe(200);
+      if (started) {
+        expect((await h.call(started.json.run.runId, 'billing_read')).isError).toBe(true);
+      } else {
+        expect((await h.start(work)).json.code).toBe('tool_not_usable');
+      }
+      expect(rest.count()).toBe(0);
+    },
+  );
 
   it.each(['ask', 'deny'])('checks an active REST environment set to %s before quoting or starting', async (mode) => {
     const { h, rest, activeId, work, preview, setMode } = await setupRestRead();
