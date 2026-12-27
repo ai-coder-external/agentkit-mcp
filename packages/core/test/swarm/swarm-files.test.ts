@@ -474,6 +474,26 @@ describe('Files handed to a Swarm run', () => {
     expect(await h.ledger(answer.run.runId)).toMatchObject({ settle: 0, open: 0, unknown: 0 });
   });
 
+  it('does not submit a run stopped during delivery of an input file', async () => {
+    const h = await createFilesHarness();
+    const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');
+    const files = h.link.runtime.files;
+    if (!files) throw new Error('Expected a runtime with files');
+    const put = files.putInput;
+    files.putInput = async (...args) => {
+      const answer = await put(...args);
+      expect(value(await h.service.stopAll(owner())).runs).toBe(1);
+      return answer;
+    };
+    const runId = await h.started(task('key-1', { files: [id] }));
+    expect(h.files.inputs.has(runId)).toBe(true);
+    expect(h.link.state.submitted).toHaveLength(0);
+    await h.later(60_000);
+    await h.maintain();
+    expect(h.link.state.submitted).toHaveLength(0);
+    expect(h.fake.executor.sent).toHaveLength(0);
+  });
+
   it('starts once after the hand-over was interrupted', async () => {
     const h = await createFilesHarness();
     const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');

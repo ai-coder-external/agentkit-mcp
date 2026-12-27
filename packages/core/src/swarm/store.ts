@@ -773,6 +773,17 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return result.meta.changes > 0;
     },
 
+    /** Last check before sending a new command, including a replay after the hold was extended. */
+    async mayCommand(run: StoredRun): Promise<boolean> {
+      const row = await db
+        .prepare(
+          "SELECT 1 AS commandable FROM swarm_runs WHERE owner = ? AND id = ? AND phase = 'running' AND ending IS NULL",
+        )
+        .bind(run.owner, run.id)
+        .first();
+      return row !== null;
+    },
+
     async setCap(run: StoredRun, capMicros: number): Promise<void> {
       await db
         .prepare(`UPDATE swarm_runs SET cap_micros = ?1 WHERE owner = ?2 AND id = ?3 AND cap_micros < ?1`)
@@ -782,7 +793,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     async setOwnerPaused(run: StoredRun, paused: boolean): Promise<void> {
       await db
-        .prepare('UPDATE swarm_runs SET owner_paused = ? WHERE owner = ? AND id = ?')
+        .prepare('UPDATE swarm_runs SET owner_paused = ? WHERE owner = ? AND id = ? AND ending IS NULL')
         .bind(paused ? 1 : 0, run.owner, run.id)
         .run();
     },

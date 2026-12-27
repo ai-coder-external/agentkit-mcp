@@ -71,6 +71,12 @@ Swarm checks the latest receipt in the statements that admit runs and approvals.
 lift an operator stop. An operator release keeps any owner, gateway and client stops in force
 and leaves revoked approvals and runs revoked.
 
+A run marked to end cannot increase its hold. The gateway checks the run again before sending
+a new command or submitting it after file transfer. If an earlier submission has no reply, a
+stop sends revocation and checks status without submitting the run again. With no record at
+the runtime the gateway keeps trying until the start deadline because an earlier submit may
+still arrive. Unconfirmed costs then follow the existing reconciliation and expiry rules.
+
 ## Month and app limits
 
 An owner can also limit a UTC month, and set limits for a run, a day and a month for the runs of one

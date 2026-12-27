@@ -1679,6 +1679,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return ok(shown(ending ? await current(ending) : run, viewer));
       }
       if (run.phase === 'starting') return fail('state_conflict', 'The run has not started yet');
+      if (run.ending) return fail('state_conflict', 'The run is ending');
       if (input.action === 'resume' && run.ownerPaused && !viewer.decides) {
         return fail('owner_paused', 'The owner paused this run');
       }
@@ -1708,6 +1709,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         command = { kind: input.action, commandId };
       }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
+      if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
@@ -1790,6 +1792,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         const raised = await billing.raise({ runId, capMicros: input.capMicros, within });
         if (!raised.ok) return failWith(raised.error);
       }
+      if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
       if (input.action === 'raise_cap') await store.setCap(run, input.capMicros);

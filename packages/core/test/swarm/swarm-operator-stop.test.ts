@@ -4,8 +4,8 @@ import { createOperatorStopService } from '../../src/swarm/operator-stop.js';
 import { createSwarmStore } from '../../src/swarm/store.js';
 import { agent, code, createSwarmHarness, interrupting, owner, task, value } from './swarm-harness.js';
 
-async function setup() {
-  const h = await createSwarmHarness([{ do: 'hang' }]);
+async function setup(script: Parameters<typeof createSwarmHarness>[0] = [{ do: 'hang' }]) {
+  const h = await createSwarmHarness(script);
   const target = agent().subject;
   const stop = {
     kind: 'swarm_operator',
@@ -28,6 +28,17 @@ async function setup() {
   const deps = { db: h.db, swarm: h.service, now: () => h.clock.now };
   const backend = { ...deps, verify: async (ticket: unknown) => grants.get(ticket) };
   const apply = createOperatorStopService(backend);
+  const crashAfterStop = async () => {
+    const crashing = createOperatorStopService({
+      ...backend,
+      swarm: {
+        async endStopped() {
+          throw new Error('crashed');
+        },
+      },
+    });
+    await expect(crashing(proof(stop))).rejects.toThrow('crashed');
+  };
   const receipts = () => h.rows('SELECT * FROM swarm_operator_stops');
   const evidence = () =>
     h.rows<{ outcome: string; target: string | null; detail: string; action: string; subject: string | null }>(
@@ -35,6 +46,7 @@ async function setup() {
     );
   return {
     ...h,
+    crashAfterStop,
     deps,
     backend,
     apply,
@@ -198,15 +210,7 @@ describe('the separate operator stop for one Swarm owner', () => {
     const { runId } = await h.started();
     await h.fake.settle();
     const sent = vi.spyOn(h.link.runtime, 'command');
-    const crashing = createOperatorStopService({
-      ...h.backend,
-      swarm: {
-        async endStopped() {
-          throw new Error('crashed');
-        },
-      },
-    });
-    await expect(crashing(h.proof(h.stop))).rejects.toThrow('crashed');
+    await h.crashAfterStop();
     expect(await h.rows('SELECT ending FROM swarm_runs')).toEqual([{ ending: 'revoke' }]);
     const replay = { ok: true, replayed: true, version: 1, stoppedAt: h.clock.now };
     expect(sent).not.toHaveBeenCalled();
@@ -250,4 +254,140 @@ describe('the separate operator stop for one Swarm owner', () => {
       expect(await h.rows('SELECT state FROM swarm_approvals')).toEqual([{ state: 'approved' }]);
     }
   });
+});
+
+describe('commands that race an operator stop', () => {
+  const raise = { action: 'raise_cap', capMicros: 6_000_000 } as const;
+  it.each(['before the hold', 'after the hold', 'retrying a lost raise'] as const)(
+    'refuses a cap change %s',
+    async (when) => {
+      const h = await setup();
+      const { runId } = await h.started();
+      await h.fake.settle();
+      if (when === 'retrying a lost raise') {
+        h.link.state.down = 'before';
+        expect(code(await h.service.decide(owner(), runId, raise))).toBe('runtime_unavailable');
+        h.link.state.down = null;
+      }
+      const at =
+        when === 'before the hold'
+          ? 'INSERT INTO swarm_ledger'
+          : when === 'after the hold'
+            ? 'SELECT 1 AS commandable'
+            : 'INSERT INTO audit_events';
+      const race = interrupting(h.db, (sql) => sql.includes(at), h.crashAfterStop);
+      const sent = vi.spyOn(h.link.runtime, 'command');
+      expect(code(await h.serviceOver(race.db).decide(owner(), runId, raise))).toBe('state_conflict');
+      expect(race.state.fired).toBe(true);
+      expect(sent).not.toHaveBeenCalled();
+      expect(await h.rows('SELECT ending,cap_micros FROM swarm_runs')).toEqual([
+        { ending: 'revoke', cap_micros: 5_000_000 },
+      ]);
+      expect((await h.ledger(runId)).hold).toBe(when === 'before the hold' ? 5_000_000 : 6_000_000);
+      await h.apply(h.proof(h.stop));
+      await h.later(60_000);
+      expect(value(await h.service.status(owner(), runId)).state).toBe('cancelled');
+      expect((await h.ledger(runId)).open).toBe(0);
+    },
+  );
+
+  it('does not send a decision that was being audited when the stop took effect', async () => {
+    const h = await setup([
+      { do: 'approval', requestId: 'review', action: 'Continue' },
+      { do: 'model', worstMicros: 50_000, actualMicros: 30_000 },
+    ]);
+    const { runId } = await h.started();
+    await h.later();
+    expect(value(await h.service.status(owner(), runId)).state).toBe('waiting_approval');
+    const race = interrupting(h.db, (sql) => sql.includes('INSERT INTO audit_events'), h.crashAfterStop);
+    const sent = vi.spyOn(h.link.runtime, 'command');
+    const answer = await h
+      .serviceOver(race.db)
+      .decide(owner(), runId, { action: 'resolve_approval', requestId: 'review', decision: 'approved' });
+    expect(race.state.fired).toBe(true);
+    expect(code(answer)).toBe('state_conflict');
+    expect(sent).not.toHaveBeenCalled();
+    await h.later();
+    expect(await h.link.runtime.inspect({ as: 'owner', owner: h.target }, runId)).toMatchObject({
+      ok: true,
+      run: { state: 'waiting_approval', spend: { actualMicros: 0 } },
+    });
+  });
+
+  it('does not resume a paused run while runtime revocation needs a retry', async () => {
+    const h = await setup();
+    const { runId } = await h.started();
+    await h.later();
+    value(await h.service.control(owner(), runId, { action: 'pause' }));
+    await h.crashAfterStop();
+    const sent = vi.spyOn(h.link.runtime, 'command');
+    h.link.state.down = 'before';
+    expect(code(await h.service.control(owner(), runId, { action: 'resume' }))).toBe('state_conflict');
+    expect(sent.mock.calls.map(([, , command]) => command.kind)).toEqual(['revoke']);
+  });
+
+  it('checks once more if a stop arrives while resuming, even after an immediate release', async () => {
+    const h = await setup();
+    const { runId } = await h.started();
+    await h.later();
+    value(await h.service.control(owner(), runId, { action: 'pause' }));
+    const race = interrupting(
+      h.db,
+      (sql) => sql.includes('SELECT 1 AS commandable'),
+      async () => {
+        await h.crashAfterStop();
+        expect(await h.apply(h.proof(h.release))).toMatchObject({ ok: true });
+      },
+    );
+    const sent = vi.spyOn(h.link.runtime, 'command');
+    expect(code(await h.serviceOver(race.db).control(owner(), runId, { action: 'resume' }))).toBe('state_conflict');
+    expect(race.state.fired).toBe(true);
+    expect(sent).not.toHaveBeenCalled();
+  });
+});
+
+describe('a stop after the submission marker', () => {
+  it('revokes a submission already in flight when the stop first found no run', async () => {
+    const h = await setup();
+    const submit = h.link.runtime.submit;
+    const sent = vi.spyOn(h.link.runtime, 'command');
+    h.link.runtime.submit = async (request) => {
+      expect(await h.apply(h.proof(h.stop))).toMatchObject({ ok: true });
+      expect(sent.mock.calls.map(([, , command]) => command.kind)).toEqual(['revoke']);
+      return submit(request);
+    };
+    const { runId } = await h.started();
+    await h.later();
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({ finished: true, state: 'cancelled' });
+    expect(h.link.state.submitted).toHaveLength(1);
+    expect((await h.ledger(runId)).open).toBe(0);
+  });
+
+  it.each(['before', 'after'] as const)(
+    'never submits again after losing contact %s the first attempt',
+    async (mode) => {
+      const h = await setup();
+      h.link.state.down = mode;
+      const { runId } = await h.started();
+      expect(h.link.state.submitted).toHaveLength(1);
+      h.link.state.down = null;
+      const sent = vi.spyOn(h.link.runtime, 'command');
+      expect(await h.apply(h.proof(h.stop))).toMatchObject({ ok: true });
+      expect(sent.mock.calls.map(([, , command]) => command.kind)).toEqual(['revoke']);
+      await h.later();
+      const status = value(await h.service.status(owner(), runId));
+      if (mode === 'before') {
+        expect(status).toMatchObject({ cancelRequested: true, finished: false });
+        expect((await h.ledger(runId)).open).toBe(5_000_000);
+        const [row] = await h.rows<{ expires_at: number }>('SELECT expires_at FROM swarm_runs WHERE id = ?', runId);
+        h.clock.now = (row?.expires_at ?? 0) + 1;
+        expect(value(await h.service.status(owner(), runId))).toMatchObject({ finished: true, state: 'failed' });
+        expect(await h.ledger(runId)).toMatchObject({ unknown: 5_000_000, open: 0 });
+      } else {
+        expect(status).toMatchObject({ finished: true, state: 'cancelled' });
+        expect((await h.ledger(runId)).open).toBe(0);
+      }
+      expect(h.link.state.submitted).toHaveLength(1);
+    },
+  );
 });
