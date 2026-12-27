@@ -112,13 +112,15 @@ sandbox asks with the installation id that was approved with the run.
    | Callback URL                                   | `https://<your gateway>/console/swarm/github`, exactly  |
    | Expire user authorization tokens               | On                                                      |
    | Request user authorization during installation | Off                                                     |
-   | Device flow, Setup URL, Webhook                | Off or empty, except for triggers (below)               |
+   | Device flow, Setup URL                         | Off or empty                                            |
    | Where can this App be installed                | Any account, or only yours when nobody else will use it |
 
-   Triggers ([ADR 0070](../../docs/adr/0070-github-events-start-swarm-runs.md), off by default) need the
-   webhook on: URL `https://<your gateway>/webhooks/github/swarm`, content type `application/json`, a secret
-   that the gateway has as `SWARM_GITHUB_WEBHOOK_SECRET`, and the events **Issues** and **Issue comment**.
-   The webhook goes to the gateway; this Worker stays without a route.
+   To stop work on [loss of access](../../docs/swarm.md#when-github-access-ends), set a random secret
+   of at least 32 characters on the gateway as `SWARM_GITHUB_WEBHOOK_SECRET`. Enable the App webhook
+   at `https://<your gateway>/webhooks/github/swarm` with `application/json` and the same secret. GitHub
+   sends installation and repository selection events automatically. This Worker stays without a route.
+   Only [triggers](../../docs/adr/0070-github-events-start-swarm-runs.md) (off by default) also need
+   **Issues** and **Issue comment** events.
 
    Give it these repository permissions and no others, and no account permissions:
 

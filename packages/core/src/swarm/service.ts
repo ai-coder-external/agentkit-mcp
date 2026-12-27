@@ -31,6 +31,7 @@ import type { JobOrigin } from '../tasks/job-store.js';
 import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, purgeGitHubSignIns } from './github-access.js';
+import { type AccessLoss, accessUnchanged, revokeInstallation } from './github-installation.js';
 import { createHandover } from './handover.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
@@ -870,6 +871,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   async function create(
     principal: Principal,
     input: { work: WorkStart; origin: JobOrigin; ready: Ready; asked: SpendApproval | null; allowance: Allowance },
+    checkingAt: number,
   ): Promise<boolean> {
     const { work, ready, asked, allowance } = input;
     const { terms, approval } = ready;
@@ -893,6 +895,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         retention: terms.retention,
         files: terms.files,
         installationId: ready.installationId,
+        checkingAt,
         allowance,
       },
       at,
@@ -1160,6 +1163,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const closed = closedTo(owner);
       if (closed) return refused(principal, 'run.start', closed);
+      const checkingAt = now();
+      const accessChanged = async ({ installationId, terms }: Ready) => {
+        if (installationId === null) return false;
+        const guard = accessUnchanged(installationId, terms.repository?.repositoryId ?? null, checkingAt);
+        return !!(await db
+          .prepare(`SELECT 1 WHERE NOT ${guard.sql}`)
+          .bind(...guard.params)
+          .first());
+      };
+      const lost = () => fail('repository_not_allowed', 'GitHub access changed while this request was being checked');
       // Skill copies that no run and no request names yet. They are removed again, so that a start that
       // ends otherwise, or begins anew, leaves none behind.
       const copies = new Set<string>();
@@ -1266,6 +1279,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                   digest: await digestOf(input, terms),
                   terms,
                   installationId,
+                  checkingAt,
                   limitsVersion: allowance.owner.version,
                 },
                 now(),
@@ -1283,11 +1297,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               }
               const refusal = !waiting && (await stoppedFor(owner, self.clientId));
               if (refusal) return refused(principal, 'run.start', refusal);
+              if (!waiting && (await accessChanged(ready.value))) return lost();
               if (!waiting) return fail('too_many_approvals', 'Too many requests wait for a decision');
               continue;
             }
           }
-          const created = await create(principal, { work: input, origin, ready: ready.value, asked, allowance });
+          const created = await create(
+            principal,
+            { work: input, origin, ready: ready.value, asked, allowance },
+            checkingAt,
+          );
           if (created) named(ready.value.terms.files);
           const run = await store.runByKey(self, key);
           if (run && !created && !(await repeats(input, run.requestDigest, presetTermsOf(run.request)))) {
@@ -1298,6 +1317,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             const left = laterLines(leftOutOf(input, run.request), run.request.profile === 'coding');
             return ok(startedView(await current(run), viewer, !created, [...left, ...lines]));
           }
+          if (await accessChanged(ready.value)) return lost();
           if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
             return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
           }
@@ -1829,6 +1849,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (!done.ok) return refused(principal, 'github.connect', done);
       await endCoding(viewer.owner);
       return done;
+    },
+
+    /** Only the GitHub webhook, after checking its signature. Never disconnect the person's other repositories. */
+    async loseGitHubAccess(loss: AccessLoss, body: Uint8Array): Promise<void> {
+      const owners = await revokeInstallation(db, audit, deps.github?.connector, loss, body, now);
+      for (const owner of new Set(owners)) await endCoding(owner);
     },
 
     /** Withdraws the consent for draft pull requests: runs on a repository end, and no new one can name one. */

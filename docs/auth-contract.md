@@ -926,10 +926,13 @@ is no tool, route or advertised scope.
   afterwards; the answer names a run that is still working.
 - **Deciding** takes a person signed in directly with `swarm:manage` on `CONSOLE_OAUTH_CLIENT_ID`,
   holding neither `swarm:run` nor `mcp:invoke`, so the client that asked cannot approve itself.
+- **GitHub App webhook.** With `SWARM_GITHUB_ENABLED` and `SWARM_GITHUB_WEBHOOK_SECRET`,
+  `POST /webhooks/github/swarm` takes only GitHub's `X-Hub-Signature-256` over the exact request body.
+  Signed installation events can [withdraw access](swarm.md#when-github-access-ends) even with issue
+  triggers off. No installation event grants access.
 - **GitHub triggers** (`SWARM_GITHUB_TRIGGERS_ENABLED`, [ADR 0070](adr/0070-github-events-start-swarm-runs.md)):
   `GET` and `POST /swarm/triggers` and `POST /swarm/triggers/{id}/{pause,resume,revoke}` take the same
-  authority as deciding. `POST /webhooks/github/swarm` takes no token: GitHub's `X-Hub-Signature-256` over
-  the body is its only credential. A run it starts belongs to the rule's owner under the client id
+  authority as deciding. A run the webhook starts belongs to the rule's owner under the client id
   `github-trigger:<ruleId>`, with the scopes to start and read, within every limit, and is never asked about.
   The status comment on the issue is written through the binding-only entrypoint `GitHubStatus`, with an
   installation token for one repository narrowed to Issues write; it takes a state and a reason from closed

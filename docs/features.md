@@ -1091,6 +1091,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     may add at most two fixes to it, within the same limit. A run that nobody approves does so too, unless the
     GitHub connection or its trigger rule declined it
     ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)).
+  - With the [App webhook](swarm.md#when-github-access-ends) configured, a suspension, uninstallation
+    or repository removal stops affected work even with issue triggers off. It also voids outstanding
+    approvals and revokes affected rules.
   - With `SWARM_GITHUB_TRIGGERS_ENABLED` (off by default) an issue can start the work
     ([ADR 0070](adr/0070-github-events-start-swarm-runs.md)): the owner makes a rule per repository on the
     console's **Work from GitHub** page (who may ask, what a run and a day may cost, when the rule ends),

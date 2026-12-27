@@ -2,6 +2,7 @@ import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, 
 import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
+import { accessUnchanged } from './github-installation.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
 import {
   type Allowance,
@@ -482,6 +483,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The files of the request, as its terms describe them. */
         files: readonly TermsFile[];
         installationId: number | null;
+        checkingAt: number;
         /** Only of a run with connected tools. */
         connectedTools?: string | undefined;
         allowance: Pick<Allowance, 'owner' | 'client' | 'operator'>;
@@ -490,6 +492,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { request, approval } = run;
+      const access = accessUnchanged(
+        run.installationId,
+        request.assignments[0]?.target?.repositoryId ?? null,
+        run.checkingAt,
+      );
       const { owner: own, client: app, operator } = run.allowance;
       const day = dayOf(now);
       const month = monthOf(now);
@@ -522,6 +529,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                  AND (?27 IS NULL OR EXISTS
                    (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27))
                  AND ${operatorRoomSql({ ...daySql, cap: '?11', perOwner: '?25', perDay: '?26' })}
+                 AND ${access.sql}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -558,6 +566,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               app?.perRunMicros ?? null,
               app?.perDayMicros ?? null,
               app?.perMonthMicros ?? null,
+              ...access.params,
             ),
           db
             .prepare(
@@ -1048,12 +1057,18 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         digest: string;
         terms: SwarmTerms;
         installationId: number | null;
+        checkingAt: number;
         limitsVersion: number;
       },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { owner, clientId, grantId } = input.principal;
+      const access = accessUnchanged(
+        input.installationId,
+        input.terms.repository?.repositoryId ?? null,
+        input.checkingAt,
+      );
       // Those from before the limits changed give room for new ones, up to a ceiling on all of them.
       const stored = `SELECT COUNT(*) FROM swarm_approvals WHERE owner = ? AND state = 'pending' AND expires_at > ?`;
       const open = `${stored} AND ${CURRENT_LIMITS}`;
@@ -1066,6 +1081,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ?
                  AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${allowed('?', '?')}
+                 AND ${access.sql}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -1101,6 +1117,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               clientId,
               owner,
               clientId,
+              ...access.params,
             ),
         ],
         {

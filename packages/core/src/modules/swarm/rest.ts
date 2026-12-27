@@ -91,22 +91,23 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   const github = services.config.swarmGitHubEnabled;
   const inputs = inputsFor(github, services.config.swarmSkillsEnabled, services.config.swarmToolsEnabled);
 
-  // Public: GitHub signs each delivery, and no token is involved. Off, the path does not exist.
+  // Signed losses of access can stop work even when no delivery may start any.
   const webhookSecret = services.config.swarmGitHubWebhookSecret;
-  if (services.config.swarmGitHubTriggersEnabled && webhookSecret) {
+  if (github && webhookSecret) {
     app.post(GITHUB_WEBHOOK_PATH, (c) =>
-      receiveGitHubWebhook(c, webhookSecret, async () => {
-        const { triggers, comments } = await load();
-        if (!triggers) throw new TriggersUnavailable(NO_APP);
-        return {
-          ...triggers,
-          async deliver(delivery, body) {
-            const outcome = await triggers.deliver(delivery, body);
-            // The answer to GitHub does not wait for the comment; the scheduled pass repeats what is lost.
-            if (comments && outcome.outcome !== 'ignored') keepAlive(c, comments.postDue(1));
-            return outcome;
-          },
-        };
+      receiveGitHubWebhook(c, webhookSecret, {
+        async revoke(loss, body) {
+          return (await load()).service.loseGitHubAccess(loss, body);
+        },
+        async deliver(delivery, body) {
+          if (!services.config.swarmGitHubTriggersEnabled) return { outcome: 'ignored', reason: 'trigger_off' };
+          const { triggers, comments } = await load();
+          if (!triggers) throw new TriggersUnavailable(NO_APP);
+          const outcome = await triggers.deliver(delivery, body);
+          // The answer to GitHub does not wait for the comment; the scheduled pass repeats what is lost.
+          if (comments && outcome.outcome !== 'ignored') keepAlive(c, comments.postDue(1));
+          return outcome;
+        },
       }),
     );
   }

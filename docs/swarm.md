@@ -30,6 +30,21 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 Deploy in the [deployment order](release-and-deploy.md#swarm-deployment-order). What has and has not been
 tried on Cloudflare is listed in each Worker's README.
 
+## When GitHub access ends
+
+With `SWARM_GITHUB_ENABLED`, [configure the App webhook](../apps/swarm-github/README.md#set-up) to
+receive signed notices of suspension, uninstallation and repository removal. This works even with
+issue triggers off. Without the webhook, a running agent can keep working until its next access check.
+
+The gateway asks the runtime to stop affected runs, denies their open spending requests and revokes
+their trigger rules. It retries a missed stop on the next status check or scheduled pass. Existing drafts
+stay on GitHub. If GitHub switches from all repositories to a selection without listing removals, only
+grants GitHub confirms survive. A reinstatement never reopens a rule or restarts a run.
+
+Check **Recent deliveries** on the App and redeliver failures. A signed notice gets a 202 even when no
+work is affected. The audit event `swarm.github.access_lost` gives the reason without repository names.
+This path has been tested with simulated deliveries only.
+
 ## Several issues in one run
 
 `SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in
