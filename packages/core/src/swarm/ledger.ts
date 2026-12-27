@@ -43,7 +43,7 @@ export class SimulatedLedger implements RunBilling {
     private readonly now: () => number,
   ) {}
 
-  /** Holding again for the same run and owner changes nothing, also after the cap was raised. */
+  /** A retry keeps the original price version, also after the cap was raised. */
   hold(input: Parameters<SwarmBilling['hold']>[0]): Promise<Result<{ hold: BudgetHold }>> {
     const { runId, owner, capMicros, priceVersion } = input;
     return this.change(runId, (rows) => {
@@ -51,7 +51,7 @@ export class SimulatedLedger implements RunBilling {
         return refuse('invalid_request', 'The cap must be a positive amount');
       if (rows.length === 0) return { owner, priceVersion, entries: [['hold', capMicros ?? 0]] };
       const same = isUncapped(rows) ? capMicros === null : capMicros !== null && totals(rows).hold >= capMicros;
-      return rows[0]?.owner === owner && same
+      return rows[0]?.owner === owner && rows[0]?.price_version === priceVersion && same
         ? null
         : refuse('idempotency_conflict', 'This run already has another hold');
     });

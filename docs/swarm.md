@@ -88,13 +88,26 @@ The runtime and the gateway can be updated in either order for these.
 
 `node scripts/swarm-tariff.mjs --env staging` lists, for each run started in the last 7 days (`--days`), what
 it cost, the [simulated price](adr/0049-swarm-execution-contracts.md) in USD and credits (100 credits for one
-dollar) and the gross margin. A run the runtime lost counts the rest of its limit as unknown cost, also without
-any report. Not listed: runs started before those days, and runs whose records the gateway has deleted
-([retention](configuration.md)). The total leaves out working runs, ended runs without a price and ended runs
-whose cost is not known, and says how many of each. A run marked reconciling can still change. `--local` reads
-the database of `wrangler dev` (`--persist-to` names its state directory). It needs your Cloudflare token for
-staging and only reads. Nobody is charged, and no page or tool shows a price or margin to an owner, because it
-could be read as a bill.
+dollar) and the gross margin. Use `--local` for the database of `wrangler dev` (`--persist-to` names
+its state directory). For staging the script needs a Cloudflare token. It only reads. Nobody is charged.
+Only the operator sees this simulation.
+
+The report compares the runtime's final cost with the simulated ledger. It checks that every entry belongs
+to the run's owner and price version, the sequence has no gaps and the hold balances after corrections.
+Retries of a hold must use the original price version. A runtime may report more than the cap or accept
+less than a raised hold. The excess above the cap falls to the platform and unused funds are released.
+
+Only reconciled runs with a known simulated price contribute to the total. The report explains exclusions.
+For an unfinished settlement, let the scheduled pass run and check again. If amounts still disagree, check
+the runtime result and ledger before drawing conclusions. A missing final report leaves the remaining
+budget uncertain. The report makes no corrections. It omits runs started before the selected days and
+records already deleted under [retention](configuration.md).
+
+Model tokens include a separate cached input count. Measured workspace failures and costs over the cap
+do not earn simulated revenue. Cancelling a run keeps its useful cost. Network, storage and Worker costs
+are unknown, so gross margin is an estimate. Without figures for fees, operations and support the fully
+loaded margin stays unknown. To roll back the report, use the previous script and its matching package
+version. No database change is needed.
 
 ## Skills
 
@@ -218,3 +231,40 @@ A new price or model is a code change: a price change needs a new price version 
 | No preview button, or the preview closes                 | Previews need the domain, `PREVIEWS=on` and the label key; a preview closes when the agent finishes or waits                 |
 
 On AgentKit's staging, `pnpm check:swarm:staging` reads what exists and names what is missing.
+
+## Measure paid beta cohorts
+
+Use an approved observation window and a reconciled export when available. To check the calculation
+locally, pipe a synthetic snapshot to the operator script.
+
+```sh
+echo '{"source":"fixture","start":0,"asOf":2678400000,"people":[]}' | node scripts/swarm-cohorts.mjs
+```
+
+The script reads one JSON object from standard input, writes aggregates only and makes no network calls.
+The [input schema](../packages/swarm/src/cohort-report.ts) and [examples](../packages/swarm/test/cohort-report.test.ts)
+use opaque IDs and UTC milliseconds. Never include contact details, prompts, payment credentials or
+repository names. Use one row per person, task and purchase, including history before the window.
+Task and purchase IDs must each be unique across the export. Resolve duplicates and reversals at the
+source. A fixture demonstrates the calculation and cannot count toward a launch gate.
+
+- Set `source` to `fixture` or `settled-export`. The first 30 days begin at `start`. Set `days` explicitly
+  for an extended observation window. `asOf` is the exclusive end of known data. Report incomplete
+  windows as provisional. A fraction with no eligible denominator is null.
+- Exclude staff and bots. Activation is the first useful completed task. A paying customer has a settled
+  customer purchase within the window with a positive amount left after reversals. Ignore promotional
+  funding. Conversion counts activated people who also paid, divided by everyone activated.
+- Time to first useful result starts at the first task attempt, including unsuccessful attempts.
+  Report the median and p95 by nearest rank. Activations by channel use fixed categories. Omitted
+  channels count as unknown.
+- Among payers, count two distinct paid sessions for repeat usage and two distinct retained purchases for
+  repeat funding. Count only customer-funded tasks marked paid by settlement. The task completion
+  denominator includes unfinished paid tasks started in the window. A task must finish within the
+  window to count as completed.
+- D7 and D30 count an activated person who started work in that 24-hour interval after activation.
+  Include the person only once the full interval has elapsed. Supply later follow-up even when the
+  acquisition window has ended.
+- Supply settled and reversed amounts in millionths of a US dollar as of the snapshot date. Deposits
+  measure funding. Review revenue, margins, refunds and costs separately against the managed ledger.
+  Keep the technical gates and owner sign-off in [#262](https://github.com/bestagentkits/agentkit-mcp/issues/262)
+  separate from these numbers. Extend observation if the sample is too small.

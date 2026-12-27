@@ -1,4 +1,12 @@
-import { type AttemptUsage, isTerminalRunState, type RunSnapshot } from './contracts.js';
+import * as z from 'zod/v4';
+import {
+  type AttemptUsage,
+  AttemptUsageSchema,
+  isTerminalRunState,
+  type RunSnapshot,
+  SpendSchema,
+  TERMINAL_RUN_STATES,
+} from './contracts.js';
 import { MICROS_PER_USD } from './money.js';
 import { SIMULATED_TARIFF, SIMULATED_WEB_TARIFF, simulateTariff } from './tariff.js';
 
@@ -18,6 +26,18 @@ export interface TariffRecord {
   /** The limit the run was stored with; null for a run without one. */
   capMicros: number | null;
   reason: Pick<NonNullable<RunSnapshot['reason']>, 'code' | 'retryable'> | null;
+  /** Net amounts after corrections. Identity is compared in the database and never exported. */
+  ledger: {
+    valid: number;
+    ownerMatches: number;
+    versionMatches: number;
+    entries: number;
+    first: number | null;
+    hold: number;
+    settle: number;
+    release: number;
+    unknown: number;
+  } | null;
   /** The last one the runtime reported; null when it reported none. */
   snapshot: {
     state: RunSnapshot['state'];
@@ -26,10 +46,80 @@ export interface TariffRecord {
   } | null;
 }
 
+/** One consistent read. A correction can be negative, so compare totals rather than counting positive rows. */
+export function tariffQuery(since: number): string {
+  if (!Number.isSafeInteger(since)) throw new RangeError('An integer timestamp is required');
+  return `SELECT r.id, r.price_version AS priceVersion, r.phase, r.state, r.submitted_at AS submittedAt,
+    NULLIF(r.cap_micros, 0) AS capMicros, json_extract(r.reason, '$.code') AS reasonCode,
+    json_extract(r.reason, '$.retryable') AS retryable, json_extract(r.snapshot, '$.state') AS reportedState,
+    json_extract(r.snapshot, '$.spend') AS spend, json_extract(r.snapshot, '$.usage') AS usage,
+    (SELECT CASE WHEN COUNT(*) > 0 THEN json_object(
+      'valid', MIN(seq)=0 AND MAX(seq)=COUNT(*)-1 AND
+        MIN(typeof(seq)='integer' AND typeof(amount_micros)='integer'
+          AND kind IN ('hold','settle','release','unknown') AND (kind <> 'hold' OR amount_micros >= 0)),
+      'ownerMatches', MIN(owner=r.owner), 'versionMatches', MIN(price_version=r.price_version),
+      'entries', COUNT(*), 'first', MAX(CASE WHEN seq=0 AND kind='hold' THEN amount_micros END),
+      'hold', SUM(CASE WHEN kind='hold' THEN amount_micros ELSE 0 END),
+      'settle', SUM(CASE WHEN kind='settle' THEN amount_micros ELSE 0 END),
+      'release', SUM(CASE WHEN kind='release' THEN amount_micros ELSE 0 END),
+      'unknown', SUM(CASE WHEN kind='unknown' THEN amount_micros ELSE 0 END))
+     END FROM swarm_ledger WHERE run_id=r.id) AS ledger
+    FROM swarm_runs r WHERE r.created_at >= ${since} ORDER BY r.created_at, r.id`;
+}
+
+/** Only a successful single query can report zero runs. Never echo failed CLI output. */
+const rowSchema = z.object({
+  id: z.string().min(1),
+  priceVersion: z.string().min(1),
+  phase: z.enum(['starting', 'running', 'reconciling', 'ended']),
+  state: z.string().min(1),
+  submittedAt: z.number().int().nullable(),
+  capMicros: z.number().int().positive().nullable(),
+  reasonCode: z.string().nullable(),
+  retryable: z.union([z.literal(0), z.literal(1)]).nullable(),
+  reportedState: z.string().nullable(),
+  spend: z.string().nullable(),
+  usage: z.string().nullable(),
+  ledger: z.string().nullable(),
+});
+const responseSchema = z.tuple([z.object({ success: z.literal(true), results: z.array(rowSchema) })]);
+export function tariffRows(input: unknown) {
+  const result = responseSchema.safeParse(input);
+  return result.success ? result.data[0].results : null;
+}
+
+/** Compare direct cost with the gateway hold, never with the hypothetical sale price. */
+function discrepancy(run: TariffRecord, actual: number, open: number, cap: number | null): string | null {
+  const row = run.ledger;
+  if (!row) return 'missing ledger';
+  if (!row.ownerMatches) return 'owner mismatch';
+  if (!row.versionMatches) return 'price version mismatch';
+  const { first, hold, settle, release, unknown } = row;
+  if (
+    !row.valid ||
+    first === null ||
+    ![first, hold, settle, release, unknown].every((x) => Number.isSafeInteger(x) && x >= 0)
+  ) {
+    return 'invalid ledger entry or sequence';
+  }
+  if ((first === 0) !== (cap === null) || (cap !== null && (first > cap || hold < cap || hold < (run.capMicros ?? 0))))
+    return 'hold does not cover the approved cap';
+  if (hold !== settle + release + unknown || (first === 0 && row.entries === 1))
+    return 'hold still open or out of balance';
+  // A raise that the runtime did not confirm may have left a larger hold. The excess must be released.
+  const charged = cap === null ? actual : Math.min(actual, cap);
+  const pending = cap === null ? open : Math.min(open, cap - charged);
+  if (settle !== charged || unknown !== pending) return 'settled or unknown amount differs from the runtime result';
+  if (open || run.phase === 'reconciling') return 'settlement is not final';
+  return null;
+}
+
 /** Only for showing amounts: nobody holds or buys credits. */
 const CREDITS_PER_USD = 100;
+const usageSchema = AttemptUsageSchema.array();
 
 const usd = (micros: number) => `${micros < 0 ? '-' : ''}$${(Math.abs(micros) / MICROS_PER_USD).toFixed(6)}`;
+const measured = (micros: number | null) => (micros === null ? 'unknown' : usd(micros));
 const usdAndCredits = (micros: number) =>
   `${usd(micros)} (${((micros * CREDITS_PER_USD) / MICROS_PER_USD).toFixed(2)} credits)`;
 const percent = (share: number | null) => (share === null ? 'none without a price' : `${(share * 100).toFixed(1)}%`);
@@ -43,6 +133,8 @@ interface Entry {
   cost: number | null;
   /** Null when there is no price. */
   price: number | null;
+  /** Never include unverified amounts, even in the subtotal of unpriced runs. */
+  unverified?: boolean;
 }
 
 /**
@@ -61,14 +153,27 @@ function ending({ phase, submittedAt, snapshot, reason }: TariffRecord) {
 function entryOf(run: TariffRecord): Entry {
   const { snapshot } = run;
   const { finished, neverRan, lost } = ending(run);
-  const cap = run.capMicros === null ? null : (snapshot?.spend.capMicros ?? run.capMicros);
+  const cap = run.capMicros === null ? null : (snapshot?.spend?.capMicros ?? run.capMicros);
   const marks = [
     ...(finished ? [] : ['not final']),
     ...(lost ? ['lost by the runtime'] : []),
     ...(run.phase === 'reconciling' ? ['reconciling: held or unknown amounts can still change'] : []),
   ];
   const head = [`run ${run.id} (${run.state})`, ...marks].join(', ');
-  if (neverRan) return { lines: [head, `  never ran: cost ${usd(0)}`], cost: 0, price: 0 };
+  const unverified = (lines: string[], why: string): Entry => ({
+    lines: [head, ...lines, `  excluded from totals, ${why}`],
+    cost: null,
+    price: null,
+    unverified: true,
+  });
+  if (finished && !TERMINAL_RUN_STATES.some((state) => state === run.state))
+    return unverified([], 'gateway state is not final');
+  if (neverRan && snapshot) return unverified([], 'a run marked unsent has a runtime report');
+  if (neverRan) {
+    const problem = discrepancy(run, 0, 0, cap);
+    const line = `  never ran: cost ${usd(0)}`;
+    return problem ? unverified([line], problem) : { lines: [head, line], cost: 0, price: 0 };
+  }
   if (!snapshot) {
     if (!finished) {
       const most = cap === null ? 'and it has no limit' : `at most ${usd(cap)}`;
@@ -77,20 +182,11 @@ function entryOf(run: TariffRecord): Entry {
     if (cap === null) {
       return { lines: [head, '  cost not known: no report and no limit'], cost: null, price: null };
     }
-    // Nothing is settled, so nothing earns, whatever the tariff.
-    return {
-      lines: [
-        head,
-        `  cost ${usd(cap)}: settled ${usd(0)}, held or unknown ${usd(cap)}`,
-        `  simulated price ${usdAndCredits(0)}, no report of its use`,
-        `  ${margin(0, cap)}`,
-      ],
-      cost: cap,
-      price: 0,
-    };
+    return unverified([`  cost unknown, up to ${usd(cap)}`], 'no final runtime report');
   }
 
   const { spend, usage } = snapshot;
+  if (!SpendSchema.safeParse(spend).success) return unverified([], 'invalid spending report');
   const settled = spend.actualMicros;
   const reserved = spend.heldMicros + spend.unknownMicros;
   const open = lost && cap !== null ? Math.max(0, cap - settled) : reserved;
@@ -101,11 +197,21 @@ function entryOf(run: TariffRecord): Entry {
     head,
     `  cost ${unbounded ? 'at least ' : ''}${usd(cost)}: settled ${usd(settled)}, held or unknown ${usd(open)}`,
   ];
-  const known = unbounded ? null : cost;
-  const unpriced = (why: string): Entry => ({ lines: [...lines, `  no price, ${why}`], cost: known, price: null });
+  if (lost) return unverified(lines.slice(1), 'no final runtime report');
+  if (finished) {
+    const problem = discrepancy(run, settled, reserved, cap);
+    if (problem) return unverified(lines.slice(1), problem);
+    if ((run.capMicros === null) !== (spend.capMicros === null)) return unverified(lines.slice(1), 'cap type mismatch');
+    if (run.ledger)
+      lines.push(`  ledger reconciled, settled ${usd(run.ledger.settle)}, released ${usd(run.ledger.release)}`);
+  }
+  const unpriced = (why: string): Entry => ({ lines: [...lines, `  no price, ${why}`], cost, price: null });
   const tariff = [SIMULATED_TARIFF, SIMULATED_WEB_TARIFF].find((each) => each.priceVersion === run.priceVersion);
   if (!tariff) return unpriced(`no tariff for ${run.priceVersion}`);
   if (!usage) return unpriced('its use was not reported');
+  if (!usageSchema.safeParse(usage).success || new Set(usage.map((a) => a.attemptId)).size !== usage.length)
+    return unverified(lines.slice(1), 'invalid or duplicated attempt usage');
+  if (usage.some((a) => !a.workspace.isComplete)) return unverified(lines.slice(1), 'workspace time is incomplete');
   let result: ReturnType<typeof simulateTariff>;
   try {
     result = simulateTariff(
@@ -115,15 +221,18 @@ function entryOf(run: TariffRecord): Entry {
     );
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
-    return unpriced(error.message);
+    return unverified(lines.slice(1), error.message);
   }
+  const { direct, modelUnits, platformPaid } = result;
   lines.push(
+    `  direct cost by resource, model ${measured(direct.model)}, workspace ${measured(direct.workspace)}, tools ${measured(direct.tools)}`,
+    `  model tokens, input ${modelUnits.input}, cached input ${modelUnits.cachedInput}, output ${modelUnits.output}`,
+    `  platform-paid workspace failures ${usd(platformPaid.failureMicros)}, over limit ${usd(platformPaid.overLimitMicros)}, useful cost ${usd(result.usefulMicros)}`,
     `  simulated price ${usdAndCredits(result.revenueMicros)}, tariff ${result.tariffVersion}`,
-    // A margin over a least cost would read as a profit that may not be there.
-    known === null ? '  gross margin not known' : `  ${margin(result.revenueMicros, cost)}`,
+    `  ${margin(result.revenueMicros, cost)}`,
     `  not measured, in part or at all: ${result.incomplete.join(', ')}`,
   );
-  return { lines, cost: known, price: result.revenueMicros };
+  return { lines, cost, price: result.revenueMicros };
 }
 
 /**
@@ -136,7 +245,7 @@ export function tariffReport(runs: readonly TariffRecord[], days: number): strin
     `Runs started in the last ${days} days. Not listed: runs started earlier, and runs whose records the gateway has already deleted.`,
   ];
   let counted = 0;
-  let reconciling = 0;
+  let unverified = 0;
   let cost = 0;
   let price = 0;
   let working = 0;
@@ -147,22 +256,23 @@ export function tariffReport(runs: readonly TariffRecord[], days: number): strin
     const entry = entryOf(run);
     lines.push(...entry.lines);
     if (!ending(run).finished) working += 1;
+    else if (entry.unverified) unverified += 1;
     else if (entry.cost === null) unknown += 1;
     else if (entry.price === null) {
       unpriced += 1;
       unpricedCost += entry.cost;
     } else {
       counted += 1;
-      if (run.phase === 'reconciling') reconciling += 1;
       cost += entry.cost;
       price += entry.price;
     }
   }
   lines.push(
     `total of ${counted} ended and priced runs: cost ${usd(cost)}, simulated price ${usdAndCredits(price)}, ${margin(price, cost)}`,
-    `in the total and still reconciling, so it can change: ${reconciling}`,
+    `excluded from totals for missing, inconsistent or unfinished evidence: ${unverified}`,
     `left out of the total: ${working} still working, ${unpriced} ended without a price (cost ${usd(unpricedCost)}), ${unknown} ended with a cost that is not known`,
-    'Fully loaded margin: not known, because payment fees, operations and support have no figure.',
+    'Gross margin covers measured resources only. Network, storage and Worker costs are unknown.',
+    'Fully loaded margin: not known. Allocated payment fees, operations and support are each unknown.',
   );
   return lines.join('\n');
 }

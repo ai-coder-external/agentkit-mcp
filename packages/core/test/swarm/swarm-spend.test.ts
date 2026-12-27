@@ -678,6 +678,31 @@ describe('a run without a cap', () => {
 });
 
 describe('simulated ledger', () => {
+  it.each([null, 1000])('accepts exactly one price version for competing holds with cap %s', async (capMicros) => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const ledger = new SimulatedLedger(db, () => T0);
+    const runId = 'swr_versions';
+    const hold = (priceVersion: string) => ledger.hold({ runId, owner: 'user-1', capMicros, priceVersion });
+    const versions = ['tariff-a', 'tariff-b'];
+    const replies = await Promise.all(versions.map(hold));
+    expect(replies.filter((result) => result.ok)).toHaveLength(1);
+    expect(replies.find((result) => !result.ok)).toMatchObject({ error: { code: 'idempotency_conflict' } });
+    const winner = replies[0]?.ok ? 'tariff-a' : 'tariff-b';
+    const other = winner === 'tariff-a' ? 'tariff-b' : 'tariff-a';
+    if (capMicros !== null) expect((await ledger.raise({ runId, capMicros: 1500, within })).ok).toBe(true);
+    expect((await ledger.settle({ runId, actualMicros: 400, unknownMicros: 0 })).ok).toBe(true);
+    const entries = () =>
+      db
+        .prepare('SELECT price_version, kind, amount_micros FROM swarm_ledger ORDER BY seq')
+        .all<{ price_version: string }>();
+    const before = (await entries()).results;
+    expect(before.every((row) => row.price_version === winner)).toBe(true);
+    expect((await hold(winner)).ok).toBe(true);
+    expect(await hold(other)).toMatchObject({ ok: false, error: { code: 'idempotency_conflict' } });
+    expect((await entries()).results).toEqual(before);
+  });
+
   it('holds no amount for a run without a cap and keeps the books balanced as its cost becomes known', async () => {
     const db = openNodeSqlite();
     await ensureSchema(db);
