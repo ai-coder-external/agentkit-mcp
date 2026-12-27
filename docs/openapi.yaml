@@ -32254,6 +32254,10 @@ components:
         perDayMicros:
           type: integer
           minimum: 0
+        perMonthMicros:
+          description: "Optional monthly cap on GitHub requests for this repository"
+          type: integer
+          minimum: 0
         model:
           type: string
         state:
@@ -32348,6 +32352,13 @@ components:
               type: integer
               minimum: 0
             perDayMicros:
+              type: integer
+              minimum: 0
+            perMonthMicros:
+              type: integer
+              minimum: 0
+            reservedThisMonthMicros:
+              description: "Caps already reserved for this owner and repository this UTC month"
               type: integer
               minimum: 0
             runsPerDay:
@@ -51148,6 +51159,11 @@ components:
           minimum: 1
           maximum: 1000000000000
         perDayMicros:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+        perMonthMicros:
+          description: "Full caps of triggered runs in a UTC month. Omit for no monthly rule limit."
           type: integer
           minimum: 1
           maximum: 1000000000000

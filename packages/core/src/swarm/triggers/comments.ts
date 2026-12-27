@@ -20,15 +20,17 @@ export type CommentRefusal = Extract<
   'day_limit' | 'approval_required' | 'busy' | 'spending_limit' | 'owner_stopped' | 'not_possible'
 >;
 
-const REFUSALS: Partial<Record<SwarmFailureCode | 'day_limit' | 'approval_required', CommentRefusal>> = {
-  day_limit: 'day_limit',
-  approval_required: 'approval_required',
-  run_limit: 'busy',
-  limit_reached: 'spending_limit',
-  gateway_limit: 'spending_limit',
-  emergency_stopped: 'owner_stopped',
-  app_stopped: 'owner_stopped',
-};
+const REFUSALS: Partial<Record<SwarmFailureCode | 'day_limit' | 'month_limit' | 'approval_required', CommentRefusal>> =
+  {
+    day_limit: 'day_limit',
+    month_limit: 'spending_limit',
+    approval_required: 'approval_required',
+    run_limit: 'busy',
+    limit_reached: 'spending_limit',
+    gateway_limit: 'spending_limit',
+    emergency_stopped: 'owner_stopped',
+    app_stopped: 'owner_stopped',
+  };
 /** The fixed words a refusal is told in. A reason of the gateway never reaches GitHub as it is. */
 export const refusalOf = (code: string): CommentRefusal => REFUSALS[code as keyof typeof REFUSALS] ?? 'not_possible';
 

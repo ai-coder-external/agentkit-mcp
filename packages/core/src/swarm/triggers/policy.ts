@@ -7,6 +7,9 @@ export const MAX_OWNER_ABSENCE_MS = 14 * 86_400_000;
 /** How far GitHub's clock may run ahead of ours. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
+/** The gateway reserves this client namespace for GitHub rules. It outlives the rule on a run. */
+export const TRIGGER_CLIENT_PREFIX = 'github-trigger:';
+
 export type TriggerState = 'active' | 'paused' | 'revoked';
 
 /** What a person allowed for one repository. Nothing but the state ever changes. */
@@ -25,6 +28,7 @@ export interface TriggerRule {
   assignee: string;
   perRunMicros: number;
   perDayMicros: number;
+  perMonthMicros?: number | undefined;
   model: string;
   state: TriggerState;
   createdAt: number;
@@ -60,7 +64,8 @@ export type RefuseReason =
   | 'actor_not_allowed'
   | 'actor_no_access'
   | 'connection_changed'
-  | 'day_limit';
+  | 'day_limit'
+  | 'month_limit';
 export type Screened =
   | { kind: 'ignore'; reason: IgnoreReason }
   | { kind: 'refuse'; reason: RefuseReason }
@@ -98,7 +103,23 @@ export function screenDelivery(
   return { kind: 'pass' };
 }
 
-export interface TriggerFacts {
+interface Reservations {
+  reservedTodayMicros: number;
+  reservedThisMonthMicros: number;
+}
+
+/** Full caps count for the UTC period of the intent, even after the rule changes. */
+export function triggerLimit(
+  rule: Pick<TriggerRule, 'perRunMicros' | 'perDayMicros' | 'perMonthMicros'>,
+  reserved: Reservations,
+): 'day_limit' | 'month_limit' | null {
+  if (reserved.reservedTodayMicros + rule.perRunMicros > rule.perDayMicros) return 'day_limit';
+  if (rule.perMonthMicros !== undefined && reserved.reservedThisMonthMicros + rule.perRunMicros > rule.perMonthMicros)
+    return 'month_limit';
+  return null;
+}
+
+export interface TriggerFacts extends Reservations {
   delivery: GitHubDelivery;
   rule: TriggerRule;
   now: number;
@@ -109,8 +130,6 @@ export interface TriggerFacts {
   /** The owner's GitHub account now; null when disconnected. */
   connectedUserId: number | null;
   latest: Intent | null;
-  /** The limits of the runs this repository asked for today. */
-  reservedTodayMicros: number;
 }
 
 /**
@@ -135,6 +154,6 @@ export function decideTrigger(facts: TriggerFacts): Decision {
     if (!asksAgain) return { kind: 'link', runId: latest.runId };
     generation = latest.generation + 1;
   }
-  if (facts.reservedTodayMicros + rule.perRunMicros > rule.perDayMicros) return refuse('day_limit');
-  return { kind: 'start', generation };
+  const limit = triggerLimit(rule, facts);
+  return limit ? refuse(limit) : { kind: 'start', generation };
 }

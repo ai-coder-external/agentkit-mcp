@@ -117,6 +117,7 @@ import {
   workersOf,
 } from './terms.js';
 import type { PinnedTool } from './tool-inputs.js';
+import { TRIGGER_CLIENT_PREFIX } from './triggers/policy.js';
 import { purgeTriggerRecords } from './triggers/store.js';
 import { actsAsAgent } from './viewer.js';
 
@@ -1393,6 +1394,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const run = await current(found.run);
       const view = shown(run, viewer);
       if (!viewer.decides || run.phase !== 'running' || run.ending || run.capMicros === null) return ok(view);
+      if (run.clientId.startsWith(TRIGGER_CLIENT_PREFIX)) return ok({ ...view, raisableToMicros: run.capMicros });
       const allowance = await store.allowance(viewer.owner, run.createdAt, operator, runId);
       const room = await repositoryRoom(run);
       return ok({
@@ -1677,6 +1679,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           );
         }
         if (capMicros === run.capMicros) return ok(shown(run, viewer));
+        if (run.clientId.startsWith(TRIGGER_CLIENT_PREFIX))
+          return fail('limit_reached', 'A GitHub trigger already reserved the full limit of this run');
         const spend = spendOf(run);
         const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
         if (capMicros > (spend.capMicros ?? run.capMicros) && capMicros <= used) {

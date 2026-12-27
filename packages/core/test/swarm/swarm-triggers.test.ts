@@ -5,11 +5,13 @@ import { parseConfig } from '../../src/config.js';
 import { createRateLimiter } from '../../src/modules/gateway/rate-limit.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import type { GitHubStatusConnector, StatusComment } from '../../src/swarm/github-connection.js';
+import { SimulatedLedger } from '../../src/swarm/ledger.js';
+import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { createStatusComments } from '../../src/swarm/triggers/comments.js';
 import { parseGitHubDelivery, verifyGitHubSignature } from '../../src/swarm/triggers/github-delivery.js';
 import { GITHUB_WEBHOOK_PATH } from '../../src/swarm/triggers/route.js';
-import { createTriggerService, type TriggerInput } from '../../src/swarm/triggers/service.js';
-import { purgeTriggerRecords } from '../../src/swarm/triggers/store.js';
+import { createTriggerService, TriggerInput } from '../../src/swarm/triggers/service.js';
+import { createTriggerStore, purgeTriggerRecords } from '../../src/swarm/triggers/store.js';
 import { createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
 import { createGitHubFake } from './github-fake.js';
 import { agent, CONSOLE, code, createSwarmHarness, owner, SWARM_ON, value } from './swarm-harness.js';
@@ -327,6 +329,162 @@ describe('a trigger rule', () => {
     expect(await h.comment()).toMatchObject({ outcome: 'refused', reason: 'day_limit' });
   });
 
+  it('accepts an optional monthly ceiling from the owner and records it with the rule', async () => {
+    const h = await harness();
+    for (const perMonthMicros of [0, 4_999_999, 5_000_000.5]) {
+      expect(TriggerInput.safeParse({ ...RULE, perMonthMicros }).success).toBe(false);
+    }
+    const monthly = { ...RULE, perMonthMicros: 5_000_000 };
+    expect(code(await h.triggers.create(agent(), monthly))).toBe('separation_of_duties');
+    const dry = value(await h.triggers.create(owner(), { ...monthly, activate: false }));
+    expect(dry.estimate).toMatchObject({ runsPerDay: 1, perMonthMicros: 5_000_000, reservedThisMonthMicros: 0 });
+    expect(await h.rule(monthly)).toMatchObject({ perMonthMicros: 5_000_000 });
+    const list = value(await h.triggers.list(owner(), { limit: 10, offset: 0 }));
+    expect(list.triggers).toMatchObject([{ perMonthMicros: 5_000_000 }]);
+    const [row] = await h.rows<{ detail: string }>(
+      "SELECT detail FROM audit_events WHERE action = 'swarm.trigger.create'",
+    );
+    expect(JSON.parse(row?.detail ?? '{}')).toMatchObject({
+      perRunMicros: 5_000_000,
+      perDayMicros: 10_000_000,
+      perMonthMicros: 5_000_000,
+    });
+  });
+
+  it('keeps the full reservation after settlement, replacement and purge until the UTC month ends', async () => {
+    const h = await harness();
+    const monthly = { perMonthMicros: 5_000_000 };
+    const first = await h.rule(monthly);
+    const id = runId(await h.send());
+    await h.later();
+    value(await h.service.status(owner(), id));
+    expect((await h.ledger(id)).release).toBeGreaterThan(0);
+    h.clock.now += 2 * 86_400_000;
+    expect(await h.comment()).toMatchObject({ outcome: 'refused', reason: 'month_limit' });
+    await h.comments.postDue(10);
+    expect(h.status.all()).toContainEqual(expect.objectContaining({ state: 'refused', reason: 'spending_limit' }));
+    value(await h.triggers.change(owner(), first.id, 'revoke'));
+    await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
+    await purgeTriggerRecords(h.db, h.clock.now, 100);
+    const lower = { perRunMicros: 2_000_000, perMonthMicros: 4_000_000 };
+    const dry = value(await h.triggers.create(owner(), { ...RULE, ...lower, activate: false }));
+    expect(dry.estimate.reservedThisMonthMicros).toBe(5_000_000);
+    expect(dry.decision).toEqual({ wouldStart: false, blockedBy: 'month_limit' });
+    await h.rule(lower);
+    h.clock.now = Date.parse('2026-12-31T23:59:59Z');
+    expect(await h.send()).toMatchObject({ outcome: 'refused', reason: 'month_limit' });
+    h.clock.now += 1_000;
+    expect((await h.send()).outcome).toBe('started');
+  });
+
+  it('reserves at most one full cap when two issues compete for the last run this month', async () => {
+    const h = await harness();
+    await h.rule({ perMonthMicros: 5_000_000 });
+    const store = createTriggerStore(h.db);
+    const rule = await store.ruleOf(7001);
+    if (!rule) throw new Error('Expected a stored rule');
+    const key = { owner: rule.owner, repositoryId: rule.repositoryId, generation: 1 };
+    const claimed = await Promise.all(
+      [12, 13].map((issue) => store.claimIntent(rule, { ...key, issue }, h.clock.now, h.clock.now)),
+    );
+    expect(claimed.filter(Boolean)).toHaveLength(1);
+    expect(await store.reserved(key.owner, key.repositoryId, h.clock.now)).toEqual({
+      reservedTodayMicros: 5_000_000,
+      reservedThisMonthMicros: 5_000_000,
+    });
+  });
+
+  it('keeps the period ceiling when a concurrent retry gives the first reservation back', async () => {
+    const h = await harness();
+    h.github.app.issues.set(13, { title: 'A second task', body: '', truncated: false });
+    await h.rule({ perDayMicros: 5_000_000 });
+    const original = h.service.start;
+    vi.spyOn(h.service, 'start').mockImplementationOnce(async (...args) => {
+      // The first start is delayed. A retry is refused and releases this reservation.
+      value(await h.service.stopAll(owner()));
+      expect(await h.comment()).toMatchObject({ outcome: 'refused', reason: 'emergency_stopped' });
+      value(await h.service.liftStop(owner()));
+      const other = runId(await h.send({ issue: { number: 13 } }));
+      await h.later();
+      value(await h.service.status(owner(), other));
+      return original(...args);
+    });
+    expect((await h.send()).outcome).toBe('refused');
+    expect(await h.runs()).toHaveLength(1);
+    expect(await h.rows('SELECT cap_micros FROM swarm_trigger_intents')).toEqual([{ cap_micros: 5_000_000 }]);
+  });
+
+  it('keeps a reservation when a retry fails after the run insert but before the id is recorded', async () => {
+    const h = await harness();
+    await h.rule({ perMonthMicros: 5_000_000 });
+    const store = createTriggerStore(h.db);
+    const rule = await store.ruleOf(7001);
+    if (!rule) throw new Error('Expected a stored rule');
+    const key = { owner: rule.owner, repositoryId: 7001, issue: 12, generation: 1 };
+    const original = h.service.start;
+    vi.spyOn(h.service, 'start').mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      expect(await h.rows('SELECT run_id FROM swarm_trigger_intents')).toEqual([{ run_id: null }]);
+      await store.dropIntent(rule, key);
+      expect(await store.claimIntent(rule, { ...key, issue: 13 }, h.clock.now, h.clock.now)).toBe(false);
+      return result;
+    });
+    const id = runId(await h.send());
+    expect(await h.rows('SELECT run_id FROM swarm_trigger_intents')).toEqual([{ run_id: id }]);
+  });
+
+  it('cannot claim, attach or release another rule’s reservation under the same key', async () => {
+    const h = await harness();
+    const store = createTriggerStore(h.db);
+    await h.rule();
+    const first = await store.ruleOf(7001);
+    if (!first) throw new Error('Expected a stored rule');
+    const key = { owner: first.owner, repositoryId: 7001, issue: 12, generation: 1 };
+    expect(await store.claimIntent(first, key, h.clock.now, h.clock.now)).toBe(true);
+    await store.dropIntent(first, key);
+    value(await h.triggers.change(owner(), first.id, 'revoke'));
+    await h.rule();
+    const second = await store.ruleOf(7001);
+    if (!second) throw new Error('Expected a replacement rule');
+    expect(await store.claimIntent(second, key, h.clock.now, h.clock.now)).toBe(true);
+    expect(await store.claimIntent(first, key, h.clock.now, h.clock.now)).toBe(false);
+    await store.dropIntent(first, key);
+    await store.recordRun(first, key, 'stale');
+    expect(await h.rows('SELECT rule_id, run_id FROM swarm_trigger_intents')).toEqual([
+      { rule_id: second.id, run_id: null },
+    ]);
+  });
+
+  it('never raises the cap reserved by a trigger, even through an owner decision', async () => {
+    const h = await harness({ script: [{ do: 'approval', requestId: 'q', action: 'hold' }] });
+    await h.rule({ perDayMicros: 5_000_000 });
+    const id = runId(await h.send());
+    await h.later();
+    expect(value(await h.service.status(owner(), id)).raisableToMicros).toBe(5_000_000);
+    expect(code(await h.service.decide(owner(), id, { action: 'raise_cap', capMicros: 6_000_000 }))).toBe(
+      'limit_reached',
+    );
+    value(await h.service.decide(owner(), id, { action: 'raise_cap', capMicros: 5_000_000 }));
+    for (const change of ['UPDATE swarm_triggers SET expires_at = 0', 'DELETE FROM swarm_triggers']) {
+      await h.db.prepare(change).run();
+      expect(value(await h.service.status(owner(), id)).raisableToMicros).toBe(5_000_000);
+      expect(code(await h.service.decide(owner(), id, { action: 'raise_cap', capMicros: 6_000_000 }))).toBe(
+        'limit_reached',
+      );
+    }
+    const ledger = new SimulatedLedger(h.db, () => h.clock.now);
+    expect(
+      await ledger.raise({
+        runId: id,
+        capMicros: 6_000_000,
+        within: { startedAt: h.clock.now, operator: NO_OPERATOR_LIMITS },
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'limit_reached' } });
+    expect((await h.ledger(id)).hold).toBe(5_000_000);
+    expect(await h.runs()).toMatchObject([{ cap_micros: 5_000_000 }]);
+    expect(await h.rows('SELECT cap_micros FROM swarm_trigger_intents')).toEqual([{ cap_micros: 5_000_000 }]);
+  });
+
   it('keeps a cancelled run linked, and starts nothing while the owner stopped everything', async () => {
     const h = await harness();
     await h.rule();
@@ -558,6 +716,9 @@ describe('what a delivery leaves behind', () => {
     expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(1);
     await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
     await purgeTriggerRecords(h.db, h.clock.now, 100);
+    expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(1);
+    h.clock.now = Date.parse('2027-01-01T00:00:00Z');
+    await purgeTriggerRecords(h.db, h.clock.now, 100);
     expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toEqual([]);
   });
 
@@ -583,6 +744,9 @@ describe('what a delivery leaves behind', () => {
     // An intent stays as long as its run is on record.
     expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(3);
     await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
+    await purgeTriggerRecords(h.db, h.clock.now, 100);
+    expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(3);
+    h.clock.now = Date.parse('2027-01-01T00:00:00Z');
     await purgeTriggerRecords(h.db, h.clock.now, 100);
     expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(2);
   });
@@ -706,18 +870,33 @@ describe('the status comment', () => {
     expect(h.status.calls.at(-1)?.consoleUrl).toBe(`https://gw.test/console/swarm/${id}`);
   });
 
-  it('says nothing of a day limit when the rule was paused, revoked or ran out while GitHub was asked', async () => {
-    for (const change of ["state = 'paused'", "state = 'revoked'", 'expires_at = 0']) {
+  it.each(['before', 'after'])('never reports a spending limit if the rule ends %s reservation', async (when) => {
+    for (const [change, reason] of [
+      ["state = 'paused'", 'rule_paused'],
+      ["state = 'revoked'", 'rule_revoked'],
+      ['expires_at = 0', 'rule_expired'],
+    ]) {
       const h = await harness();
       await h.rule();
-      const { confirm } = h.github.connector;
-      h.github.connector.confirm = async (request) => {
-        await h.db.prepare(`UPDATE swarm_triggers SET ${change}`).run();
-        return confirm(request);
-      };
-      expect(await h.comment()).toMatchObject({ outcome: 'refused' });
+      const end = () => h.db.prepare(`UPDATE swarm_triggers SET ${change}`).run();
+      if (when === 'before') {
+        const { confirm } = h.github.connector;
+        h.github.connector.confirm = async (request) => {
+          await end();
+          return confirm(request);
+        };
+      } else {
+        const original = h.service.start;
+        vi.spyOn(h.service, 'start').mockImplementationOnce(async (...args) => {
+          await end();
+          return original(...args);
+        });
+      }
+      expect(await h.comment()).toMatchObject({ outcome: 'refused', reason });
       expect(await h.rows('SELECT * FROM swarm_trigger_comments'), change).toEqual([]);
+      expect(await h.rows('SELECT * FROM swarm_trigger_intents')).toEqual([]);
       expect(await h.runs()).toEqual([]);
+      expect(await h.rows('SELECT * FROM swarm_ledger')).toEqual([]);
     }
   });
 
@@ -736,6 +915,7 @@ describe('the status comment', () => {
     await purgeTriggerRecords(h.db, h.clock.now, 100);
     expect(await h.rows('SELECT * FROM swarm_trigger_comments')).toHaveLength(1);
     await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
+    h.clock.now = Date.parse('2027-01-01T00:00:00Z');
     await purgeTriggerRecords(h.db, h.clock.now, 100);
     expect(await h.rows('SELECT * FROM swarm_trigger_comments')).toEqual([]);
   });

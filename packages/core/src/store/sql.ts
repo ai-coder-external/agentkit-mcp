@@ -2830,6 +2830,14 @@ export const MIGRATIONS: readonly Migration[] = [
        ) WHERE seq = 0 AND repository_id IS NULL AND run_id IN (SELECT id FROM swarm_runs)`,
     ],
   },
+  {
+    id: '0085_swarm_trigger_month',
+    // Existing GitHub trigger rules keep their run and day limits, with no monthly limit.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS swarm_trigger_intents_period ON swarm_trigger_intents (owner, repository_id, created_at)',
+    ],
+    columns: [{ table: 'swarm_triggers', column: 'per_month_micros', definition: 'INTEGER' }],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

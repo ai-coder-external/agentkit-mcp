@@ -1,8 +1,8 @@
 import { batchChanges, type ChangeCommit, type SqlDatabase } from '../../store/sql.js';
 import { accessUnchanged } from '../github-installation.js';
-import { dayOf } from '../spend-limits.js';
+import { dayOf, monthOf } from '../spend-limits.js';
 import { stopRunsStatements } from '../store.js';
-import type { Intent, TriggerRule, TriggerState } from './policy.js';
+import { type Intent, TRIGGER_CLIENT_PREFIX, type TriggerRule, type TriggerState } from './policy.js';
 
 /** Longer than an event may be old, so a replayed body is known for as long as it could be accepted. */
 const DELIVERY_MEMORY_MS = 24 * 60 * 60 * 1000;
@@ -25,7 +25,7 @@ export interface TriggerOutcome {
 }
 
 /** The client a triggered run belongs to. A paused or revoked rule starts nothing under it. */
-export const triggerClientId = (ruleId: string) => `github-trigger:${ruleId}`;
+export const triggerClientId = (ruleId: string) => `${TRIGGER_CLIENT_PREFIX}${ruleId}`;
 
 /** Marks the one status comment of an intent; no two rules or intents share it. */
 export const triggerCommentKey = (ruleId: string, { issue, generation }: { issue: number; generation: number }) =>
@@ -43,6 +43,7 @@ interface RuleRow {
   assignee: string;
   per_run_micros: number;
   per_day_micros: number;
+  per_month_micros: number | null;
   model: string;
   state: TriggerState;
   created_at: number;
@@ -64,6 +65,7 @@ const toRule = (row: RuleRow): TriggerRule => ({
   assignee: row.assignee,
   perRunMicros: row.per_run_micros,
   perDayMicros: row.per_day_micros,
+  ...(row.per_month_micros !== null && { perMonthMicros: row.per_month_micros }),
   model: row.model,
   state: row.state,
   createdAt: row.created_at,
@@ -90,19 +92,17 @@ export const intentRunKey = ({ repositoryId, issue, generation }: IntentKey) =>
   `gh-${repositoryId}-${issue}-${generation}`;
 
 export function createTriggerStore(db: SqlDatabase) {
-  const reservedToday = async (owner: string, repositoryId: number, now: number) => {
-    const row = await db
-      .prepare(
-        `SELECT COALESCE(SUM(cap_micros), 0) AS total FROM swarm_trigger_intents
-         WHERE owner = ? AND repository_id = ? AND created_at >= ?`,
-      )
-      .bind(owner, repositoryId, dayOf(now).from)
-      .first<{ total: number }>();
-    return row?.total ?? 0;
-  };
-
   return {
-    reservedToday,
+    async reserved(owner: string, repositoryId: number, now: number) {
+      const row = await db
+        .prepare(
+          `SELECT SUM(CASE WHEN created_at >= ?1 THEN cap_micros ELSE 0 END) AS today, SUM(cap_micros) AS month
+           FROM swarm_trigger_intents WHERE owner = ?2 AND repository_id = ?3 AND created_at >= ?4`,
+        )
+        .bind(dayOf(now).from, owner, repositoryId, monthOf(now).from)
+        .first<{ today: number | null; month: number | null }>();
+      return { reservedTodayMicros: row?.today ?? 0, reservedThisMonthMicros: row?.month ?? 0 };
+    },
 
     /** The one rule of a repository that was not revoked. */
     async ruleOf(repositoryId: number): Promise<TriggerRule | null> {
@@ -191,8 +191,8 @@ export function createTriggerStore(db: SqlDatabase) {
             .prepare(
               `INSERT INTO swarm_triggers (id, owner, client_id, repository_id, repository, installation_id,
                  github_user_id, triggers, actors, assignee, per_run_micros, per_day_micros, model, state,
-                 created_at, updated_at, expires_at, owner_seen_at, updates_draft)
-               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${access.sql} ON CONFLICT DO NOTHING`,
+                 created_at, updated_at, expires_at, owner_seen_at, updates_draft, per_month_micros)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${access.sql} ON CONFLICT DO NOTHING`,
             )
             .bind(
               rule.id,
@@ -214,6 +214,7 @@ export function createTriggerStore(db: SqlDatabase) {
               rule.expiresAt,
               rule.ownerSeenAt,
               declined ? 0 : rule.updatesDraft ? 1 : null,
+              rule.perMonthMicros ?? null,
               ...access.params,
             ),
         ],
@@ -274,7 +275,7 @@ export function createTriggerStore(db: SqlDatabase) {
     },
 
     /**
-     * Reserve the limit of one run against the day of the rule, in one statement, so triggers of several
+     * Reserve a whole run against both UTC periods in one statement, so triggers of several
      * issues at the same moment cannot pass the limit together. True when this intent may be started.
      */
     async claimIntent(rule: TriggerRule, key: IntentKey, occurredAt: number, now: number): Promise<boolean> {
@@ -283,9 +284,12 @@ export function createTriggerStore(db: SqlDatabase) {
           `INSERT INTO swarm_trigger_intents (owner, repository_id, issue, generation, rule_id, cap_micros,
              occurred_at, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-           WHERE EXISTS (SELECT 1 FROM swarm_triggers WHERE id = ?5 AND state = 'active' AND expires_at > ?8)
+           WHERE EXISTS (SELECT 1 FROM swarm_triggers t WHERE t.id = ?5 AND t.owner = ?1 AND t.repository_id = ?2
+             AND t.state = 'active' AND t.expires_at > ?8 AND t.per_run_micros = ?6
              AND (SELECT COALESCE(SUM(cap_micros), 0) FROM swarm_trigger_intents
-                  WHERE owner = ?1 AND repository_id = ?2 AND created_at >= ?9) + ?6 <= ?10
+                  WHERE owner = ?1 AND repository_id = ?2 AND created_at >= ?9) + ?6 <= t.per_day_micros
+             AND (t.per_month_micros IS NULL OR (SELECT COALESCE(SUM(cap_micros), 0) FROM swarm_trigger_intents
+                  WHERE owner = ?1 AND repository_id = ?2 AND created_at >= ?10) + ?6 <= t.per_month_micros))
            ON CONFLICT DO NOTHING`,
         )
         .bind(
@@ -298,26 +302,38 @@ export function createTriggerStore(db: SqlDatabase) {
           occurredAt,
           now,
           dayOf(now).from,
-          rule.perDayMicros,
+          monthOf(now).from,
         )
         .run();
       const row = await db
         .prepare(
           `SELECT 1 AS found FROM swarm_trigger_intents
-           WHERE owner = ? AND repository_id = ? AND issue = ? AND generation = ?`,
+           WHERE owner = ? AND repository_id = ? AND issue = ? AND generation = ? AND rule_id = ?`,
         )
-        .bind(key.owner, key.repositoryId, key.issue, key.generation)
+        .bind(key.owner, key.repositoryId, key.issue, key.generation, rule.id)
         .first();
       return row !== null;
     },
 
-    /** Also restores a reservation that a parallel, refused attempt of the same intent gave back. */
-    async recordRun(rule: TriggerRule, key: IntentKey, runId: string, occurredAt: number, now: number) {
+    /** The run could only start with this reservation. Never add one after the budget check. */
+    async recordRun(rule: TriggerRule, key: IntentKey, runId: string) {
       await db
         .prepare(
-          `INSERT INTO swarm_trigger_intents (owner, repository_id, issue, generation, rule_id, cap_micros,
-             occurred_at, created_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (owner, repository_id, issue, generation) DO UPDATE SET run_id = excluded.run_id`,
+          `UPDATE swarm_trigger_intents SET run_id = ?
+           WHERE owner = ? AND repository_id = ? AND issue = ? AND generation = ? AND rule_id = ? AND run_id IS NULL`,
+        )
+        .bind(runId, key.owner, key.repositoryId, key.issue, key.generation, rule.id)
+        .run();
+    },
+
+    /** A parallel start can have stored the run without recording its id yet. Keep its reservation. */
+    async dropIntent(rule: TriggerRule, key: IntentKey): Promise<void> {
+      await db
+        .prepare(
+          `DELETE FROM swarm_trigger_intents
+           WHERE owner = ?1 AND repository_id = ?2 AND issue = ?3 AND generation = ?4 AND rule_id = ?5
+             AND run_id IS NULL AND NOT EXISTS (
+               SELECT 1 FROM swarm_runs WHERE owner = ?1 AND client_id = ?6 AND grant_id = '' AND idempotency_key = ?7)`,
         )
         .bind(
           key.owner,
@@ -325,22 +341,9 @@ export function createTriggerStore(db: SqlDatabase) {
           key.issue,
           key.generation,
           rule.id,
-          rule.perRunMicros,
-          occurredAt,
-          now,
-          runId,
+          triggerClientId(rule.id),
+          intentRunKey(key),
         )
-        .run();
-    },
-
-    /** Nothing started: the intent and its reservation are given back. */
-    async dropIntent(key: IntentKey): Promise<void> {
-      await db
-        .prepare(
-          `DELETE FROM swarm_trigger_intents
-           WHERE owner = ? AND repository_id = ? AND issue = ? AND generation = ? AND run_id IS NULL`,
-        )
-        .bind(key.owner, key.repositoryId, key.issue, key.generation)
         .run();
     },
 
@@ -379,7 +382,8 @@ export function createTriggerStore(db: SqlDatabase) {
 }
 
 /**
- * Deletes bodies past their memory, and intents older than a day whose run is no longer on record:
+ * Deletes bodies past their memory. Keep every reservation through its UTC month (a replacement rule
+ * may set a monthly limit), and at least a day. Also keep intents whose run is still on record:
  * while it is, its key could still answer for a new intent of the same number. That holds too for a
  * run whose id was never recorded on the intent. Runs also with the feature off.
  */
@@ -404,7 +408,7 @@ export async function purgeTriggerRecords(db: SqlDatabase, now: number, limit: n
                     'gh-' || i.repository_id || '-' || i.issue || '-' || i.generation)
              LIMIT ?)`,
       )
-      .bind(before, triggerClientId(''), limit),
+      .bind(Math.min(before, monthOf(now).from), triggerClientId(''), limit),
     // A comment's row lasts as long as its intent, which is as long as a repeat could name it.
     db
       .prepare(

@@ -21,6 +21,7 @@ import {
   type Screened,
   screenDelivery,
   type TriggerRule,
+  triggerLimit,
 } from './policy.js';
 import { createTriggerStore, type IntentKey, intentRunKey, type StoredRule, triggerClientId } from './store.js';
 
@@ -41,6 +42,9 @@ export const TriggerInput = z
     assignee: login.optional(),
     perRunMicros: amount,
     perDayMicros: amount,
+    perMonthMicros: amount
+      .optional()
+      .describe('Full caps of triggered runs in a UTC month. Omit for no monthly rule limit.'),
     expiresInDays: z.number().int().min(1).max(90).default(30),
     /**
      * On by default: the rule's runs may push fixes for failing checks to their drafts. False keeps
@@ -54,6 +58,10 @@ export const TriggerInput = z
   .refine((input) => input.perDayMicros >= input.perRunMicros, {
     path: ['perDayMicros'],
     message: 'The limit for a day must hold at least one run',
+  })
+  .refine((input) => input.perMonthMicros === undefined || input.perMonthMicros >= input.perRunMicros, {
+    path: ['perMonthMicros'],
+    message: 'The limit for a month must hold at least one run',
   });
 export type TriggerInput = z.input<typeof TriggerInput>;
 
@@ -72,7 +80,15 @@ const CONFIRM_FAILURES: Record<string, { reason: string; retryable: boolean }> =
 export interface TriggerQuote {
   /** Null after a dry run. */
   trigger: TriggerView | null;
-  estimate: { perRunMicros: number; perDayMicros: number; runsPerDay: number; model: string; simulated: true };
+  estimate: {
+    perRunMicros: number;
+    perDayMicros: number;
+    perMonthMicros?: number;
+    reservedThisMonthMicros?: number;
+    runsPerDay: number;
+    model: string;
+    simulated: true;
+  };
   /** What the owner's limits say now. A trigger never asks: what would need a person is refused. */
   decision: { wouldStart: boolean; blockedBy: string | null; why?: string };
   /** Runs of a rule may push fixes for failing checks to their draft, if the person agrees to that. */
@@ -132,8 +148,19 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       .bind(owner)
       .first<{ userId: number; login: string }>()) ?? null;
 
-  const committed = (principal: Principal, action: string, target: string) =>
-    durableCommit(db, audit, principal, { action: `swarm.trigger.${action}`, outcome: 'success', target });
+  const committed = (principal: Principal, action: string, target: string, rule?: TriggerRule) =>
+    durableCommit(db, audit, principal, {
+      action: `swarm.trigger.${action}`,
+      outcome: 'success',
+      target,
+      ...(rule && {
+        detail: {
+          perRunMicros: rule.perRunMicros,
+          perDayMicros: rule.perDayMicros,
+          perMonthMicros: rule.perMonthMicros ?? null,
+        },
+      }),
+    });
 
   async function create(principal: Principal | undefined, sent: TriggerInput): Promise<SwarmResult<TriggerQuote>> {
     const who = person(principal);
@@ -165,18 +192,26 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     const { model } = preview.value.terms.model;
     // The approval comes first: a run that works now must not hide that this limit would need one.
     const blockedBy = preview.value.approvalRequired ? 'approval_required' : preview.value.blockedBy;
+    // Replacing a rule cannot reset the reservations already made for this repository.
+    const reserved = await store.reserved(owner, found.target.repositoryId, now());
+    const reason = blockedBy ?? triggerLimit(input, reserved);
+    const { perMonthMicros } = input;
     const quote: TriggerQuote = {
       trigger: null,
       estimate: {
         perRunMicros: input.perRunMicros,
         perDayMicros: input.perDayMicros,
-        runsPerDay: Math.floor(input.perDayMicros / input.perRunMicros),
+        ...(perMonthMicros !== undefined && {
+          perMonthMicros,
+          reservedThisMonthMicros: reserved.reservedThisMonthMicros,
+        }),
+        runsPerDay: Math.floor(Math.min(input.perDayMicros, perMonthMicros ?? Infinity) / input.perRunMicros),
         model,
         simulated: true,
       },
       decision: {
-        wouldStart: blockedBy === null,
-        blockedBy,
+        wouldStart: reason === null,
+        blockedBy: reason,
         ...(preview.value.approvalReason ? { why: preview.value.approvalReason } : {}),
       },
       updatesDraft: preview.value.terms.capabilities.includes('repo.update_draft'),
@@ -205,6 +240,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       assignee: input.assignee ?? account.login.toLowerCase(),
       perRunMicros: input.perRunMicros,
       perDayMicros: input.perDayMicros,
+      ...(perMonthMicros !== undefined && { perMonthMicros }),
       model,
       state: 'active',
       createdAt: at,
@@ -212,7 +248,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       ownerSeenAt: at,
       updatesDraft: input.updatesDraft && quote.updatesDraft,
     };
-    const insert = () => store.insertRule(rule, committed(who.value, 'create', id), checkingAt, !input.updatesDraft);
+    const insert = () =>
+      store.insertRule(rule, committed(who.value, 'create', id, rule), checkingAt, !input.updatesDraft);
     if (!(await insert()) && !((await releaseDeadRule(who.value, rule)) && (await insert()))) {
       const guard = accessUnchanged(rule.installationId, rule.repositoryId, checkingAt);
       if (
@@ -312,7 +349,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       actorMayPush: answer.ok,
       connectedUserId: (await connectedUser(rule.owner))?.userId ?? null,
       latest: await latest(),
-      reservedTodayMicros: await store.reservedToday(rule.owner, rule.repositoryId, now()),
+      ...(await store.reserved(rule.owner, rule.repositoryId, now())),
     });
     const intentOf = (generation: number) => ({
       owner: rule.owner,
@@ -327,10 +364,20 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       return { outcome: 'linked', runId: decision.runId };
     }
     if (decision.kind === 'ignore') return { outcome: 'ignored', reason: decision.reason };
+    // A pause, revoke or expiry can win at either the reservation or the run insert. Do not
+    // announce a spending limit on the issue when the rule itself no longer allows the start.
+    const changed = async (): Promise<DeliveryOutcome | null> => {
+      const current = await store.ruleOf(rule.repositoryId);
+      if (current?.id !== rule.id) return { outcome: 'refused', reason: 'rule_revoked', retryable: false };
+      const checked = screenDelivery(delivery, current, now(), deps.ownerSubject);
+      return checked.kind === 'refuse' ? { outcome: 'refused', reason: checked.reason, retryable: false } : null;
+    };
     if (decision.kind === 'refuse' || !answer.ok) {
       const reason = decision.kind === 'refuse' ? decision.reason : 'actor_no_access';
       // Told on the issue only to a person who may ask: GitHub confirmed this sender above.
-      if (reason === 'day_limit' && answer.ok) {
+      if ((reason === 'day_limit' || reason === 'month_limit') && answer.ok) {
+        const refused = await changed();
+        if (refused) return refused;
         const before = await latest();
         await comments.refused(rule, intentOf((before?.generation ?? 0) + 1), reason);
       }
@@ -339,12 +386,11 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     const { generation } = decision;
     const key: IntentKey = { owner: rule.owner, repositoryId: rule.repositoryId, issue: delivery.issue, generation };
     if (!(await store.claimIntent(rule, key, delivery.occurredAt, now()))) {
-      // The claim also fails for a rule that was paused, revoked or ran out meanwhile: nothing is said then.
-      const current = await store.ruleOf(rule.repositoryId);
-      if (current?.id === rule.id && current.state === 'active' && now() < current.expiresAt) {
-        await comments.refused(rule, key, 'day_limit');
-      }
-      return { outcome: 'refused', reason: 'day_limit', retryable: false };
+      const refused = await changed();
+      if (refused) return refused;
+      const reason = triggerLimit(rule, await store.reserved(rule.owner, rule.repositoryId, now())) ?? 'limit_reached';
+      await comments.refused(rule, key, reason);
+      return { outcome: 'refused', reason, retryable: false };
     }
     // Nothing of the payload but the issue number: the start path quotes the issue as text of others.
     const work = inputsFor(true).start.parse({
@@ -361,7 +407,9 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       updatesDraft: rule.updatesDraft === true,
     });
     if (!started.ok || started.value.status !== 'started') {
-      await store.dropIntent(key);
+      await store.dropIntent(rule, key);
+      const refused = await changed();
+      if (refused) return refused;
       // A runtime that did not answer for a moment is no refusal to announce on the issue.
       if (started.ok || started.error.code !== 'runtime_unavailable') {
         await comments.refused(rule, key, started.ok ? 'approval_required' : started.error.code);
@@ -372,7 +420,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       return { outcome: 'refused', reason: limit ? `your_${limit}_limit` : code, retryable };
     }
     const { runId } = started.value.run;
-    await store.recordRun(rule, key, runId, delivery.occurredAt, now());
+    await store.recordRun(rule, key, runId);
     await comments.started(rule, key, runId);
     return { outcome: started.value.replayed ? 'linked' : 'started', runId };
   }
