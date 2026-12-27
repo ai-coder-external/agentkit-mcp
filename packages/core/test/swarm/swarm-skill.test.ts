@@ -10,6 +10,7 @@ import { findArtifactsForPrincipal } from '../../src/artifacts/artifact-store.js
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { SCOPES } from '../../src/auth/scopes.js';
 import { jobPrincipal } from '../../src/modules/gateway/catalog-refresh-jobs.js';
+import { RerankRouteInput } from '../../src/modules/gateway/decision-service.js';
 import { createRunBudget, UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { ControlToolInput, EventsInput, RunInput, StatusInput } from '../../src/modules/swarm/schemas.js';
@@ -146,7 +147,7 @@ async function vocabulary(): Promise<Set<string>> {
   // Two lists, because a long one leaves the output schemas out.
   const tools = [
     ...(await toolsOf(false, 'swarm:read swarm:run skills:read')),
-    ...(await toolsOf(true, 'mcp:discover mcp:invoke')).filter(({ name }) => name.startsWith('artifact_')),
+    ...(await toolsOf(true, 'mcp:discover mcp:invoke')),
   ];
   const known = new Set<string>([
     'swarm',
@@ -164,7 +165,7 @@ async function vocabulary(): Promise<Set<string>> {
     ...SKILL_COMPAT_TOOL_NAMES,
   ]);
   for (const tool of tools) {
-    if (!/^(swarm|artifact)_|^server_info$/.test(tool.name)) continue;
+    if (!/^(swarm|artifact)_|^server_info$|^decisions_route$/.test(tool.name)) continue;
     known.add(tool.name);
     collect([tool.inputSchema, tool.outputSchema], known);
   }
@@ -172,6 +173,8 @@ async function vocabulary(): Promise<Set<string>> {
   collect(z.toJSONSchema(inputsFor(true).preview), known);
   // With their flags on, a run also takes skills and connected tools.
   collect(z.toJSONSchema(inputsFor(true, true, true).preview), known);
+  // The optional Decision Layer rerank field exists only when the gateway offers it.
+  collect(z.toJSONSchema(RerankRouteInput), known);
   for (const schema of Object.values(SWARM_RESPONSE_SCHEMAS)) collect(z.toJSONSchema(schema), known);
   return known;
 }

@@ -268,3 +268,24 @@ source. A fixture demonstrates the calculation and cannot count toward a launch 
   measure funding. Review revenue, margins, refunds and costs separately against the managed ledger.
   Keep the technical gates and owner sign-off in [#262](https://github.com/bestagentkits/agentkit-mcp/issues/262)
   separate from these numbers. Extend observation if the sample is too small.
+
+## Check status questions in Vietnamese and English
+
+The local surface tests build both prompts from the shipped Swarm skill and the actual tool
+listing. They include all seven alternatives, even the ones that change a run. They check the
+decision rule and never call a live provider by default.
+
+For a supervised model check, use an approved OpenCode Go environment with `OPENCODE_API_KEY`
+already configured and budget available. Run this single test outside CI.
+
+```sh
+SWARM_STATUS_PROBE=opencode-go pnpm --filter @agentkit-mcp/core exec vitest run test/swarm/swarm-surface.test.ts -t 'checks both languages with OpenCode Go' --reporter=default
+```
+
+Check that the live test actually ran. Each language gets one question and the same question
+with a fixed empty result from a local gateway. The first reply must request only the recent
+run list. After the empty list the model must answer without any tool call. The test closes its
+client before querying the model and never dispatches a model's request. It reports token counts
+only. It sends at most four requests to `deepseek-v4.1-flash` with a 1,024-token output ceiling
+each. The first failure stops the check. Check provider usage before repeating it. This measures
+tool selection, leaving answer quality and other client behavior for separate review.

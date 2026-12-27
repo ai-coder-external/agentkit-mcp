@@ -19,7 +19,7 @@ import {
   type ToolDef,
 } from '../gateway/gateway-harness.js';
 import { ISSUER, RESOURCE } from '../helpers.js';
-import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
+import { CANARY, canaryForms, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { API_KEY } from '../upstream/fake-upstream.js';
 import { APPROVED_PRESET, CONSOLE, SWARM_ON } from './swarm-harness.js';
 
@@ -157,6 +157,25 @@ async function setup(
     count,
     later,
   };
+}
+
+async function addRest(h: Awaited<ReturnType<typeof setup>>, operations: Record<string, unknown>[]) {
+  const created = await h.api('POST', '/connections', h.manager, {
+    kind: 'rest',
+    name: 'billing',
+    environment: { baseUrl: REST_BASE_URL },
+    credential: { type: 'bearer', token: CANARY },
+    operations,
+  });
+  expect(created.status).toBe(201);
+  const id = created.json.connection.id as string;
+  // New operations are approved by a client that did not write them.
+  const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
+  for (const item of (await h.api('GET', `/connections/${id}/tools`, reviewer)).json.items) {
+    const approval = { approve: true, fingerprint: item.fingerprint };
+    expect((await h.api('PATCH', `/connections/${id}/tools/${item.name}`, reviewer, approval)).status).toBe(200);
+  }
+  return id;
 }
 
 describe('connected tools of a run', () => {
@@ -424,6 +443,88 @@ describe('connected tools of a run', () => {
     expect(JSON.stringify(answer.json)).toContain('outside its own system');
   });
 
+  it('finds a REST read on demand, sends it once and checks its current policy on every call', async () => {
+    const rest = createFakeRest();
+    const h = await setup({ API_VAULT_ENABLED: 'true', DECISION_RERANK_ENABLED: 'true' }, true, undefined, {
+      intercept: rest.handle,
+    });
+    const id = await addRest(h, [
+      { name: 'get_user', method: 'GET', path: '/users/{id}', parameters: [{ name: 'id', in: 'path' }], risk: 'read' },
+    ]);
+    const settings = await h.api('PUT', `/connections/${id}/history-settings`, h.manager, { payloads: true });
+    expect(settings.json.payloads).toBe(true);
+    const client = await h.mcp(h.agent);
+    onTestFinished(() => client.close());
+    const goal = 'Read the billing user';
+    const route = payload(
+      await client.callTool({
+        name: 'decisions_route',
+        arguments: { task: goal, kinds: ['tool'], rerank: false },
+      }),
+    );
+    expect(route.strategy).toBe('deterministic');
+    const choice = route.recommendations[0];
+    expect(choice).toMatchObject({
+      connection: 'billing',
+      name: 'get_user',
+      trust: { risk: 'read', approvalRequired: false },
+    });
+    const tools = [{ connection: choice.connection, tool: choice.name }];
+    const quote = await h.api('POST', '/swarm/quotes', h.agent, { goal, tools });
+    expect(quote.json.terms.tools).toEqual([{ ...tools[0], alias: 'billing_get_user' }]);
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+    const start = await h.start(h.work(tools, { goal }));
+    expect(start.json.status).toBe('started');
+    expect(rest.count()).toBe(0);
+
+    const runId = start.json.run.runId;
+    const read = () => h.call(runId, 'billing_get_user', { id: 'private-id' });
+    const answer = await read();
+    expect(answer.isError).toBe(false);
+    expect(answer.text).toContain('Ada');
+    expect(answer.text).toContain('private-id');
+    expect(rest.count()).toBe(1);
+    for (const mode of ['ask', 'deny']) {
+      const policy = await h.api('PUT', `/connections/${id}/policy`, h.manager, { operation: 'get_user', mode });
+      expect(policy.status).toBe(200);
+      expect((await read()).isError).toBe(true);
+    }
+    expect(rest.count()).toBe(1);
+    expect(await h.count('SELECT COUNT(*) AS n FROM approvals')).toBe(0);
+    const audit = await auditRows(h, 'gateway.tool.invoke');
+    expect(audit).toMatchObject([
+      { outcome: 'success', detail: { runId, assignmentId: 'main' } },
+      { outcome: 'denied', detail: { reason: 'approval_unavailable' } },
+      { outcome: 'denied', detail: { reason: 'policy_deny' } },
+    ]);
+    const history = (await h.db.prepare('SELECT * FROM api_call_history ORDER BY rowid').all()).results;
+    expect(history).toMatchObject([
+      { operation: 'get_user', outcome: 'success', payload: null },
+      { outcome: 'denied', payload: null },
+      { outcome: 'denied', payload: null },
+    ]);
+    const run = await h.db.prepare('SELECT request, connected_tools FROM swarm_runs').first();
+    const records = JSON.stringify({ run, audit, history });
+    expect(records).not.toContain('private-id');
+    expect(records).not.toMatch(/\bAda\b/);
+    const visible = JSON.stringify({ route, quote: quote.json, start: start.json, answer, records });
+    expect(canaryForms().some((form) => visible.includes(form))).toBe(false);
+  });
+
+  it('keeps an echoed REST credential out of the answer, audit and history', async () => {
+    const rest = createFakeRest();
+    const h = await setup({ API_VAULT_ENABLED: 'true' }, true, undefined, { intercept: rest.handle });
+    await addRest(h, [{ name: 'echo', method: 'GET', path: '/echo', risk: 'read' }]);
+    const runId = await h.running([{ connection: 'billing', tool: 'echo' }]);
+    const answer = await h.call(runId, 'billing_echo');
+    expect(rest.count()).toBe(1);
+    const audit = await auditRows(h, 'gateway.tool.invoke');
+    const history = (await h.db.prepare('SELECT * FROM api_call_history').all()).results;
+    expect(history).toMatchObject([{ operation: 'echo', payload: null }]);
+    const visible = JSON.stringify({ answer, audit, history });
+    expect(canaryForms().some((form) => visible.includes(form))).toBe(false);
+  });
+
   it('keeps no artifact of an answer too large or binary for a run', async () => {
     const fixture = await fsFixture();
     try {
@@ -434,24 +535,10 @@ describe('connected tools of a run', () => {
         undefined,
         { storage: fixture, intercept: rest.handle },
       );
-      const created = await h.api('POST', '/connections', h.manager, {
-        kind: 'rest',
-        name: 'billing',
-        environment: { baseUrl: REST_BASE_URL },
-        credential: { type: 'bearer', token: CANARY },
-        operations: [
-          { name: 'large', method: 'GET', path: '/large', risk: 'read' },
-          { name: 'report_pdf', method: 'GET', path: '/report.pdf', risk: 'read' },
-        ],
-      });
-      expect(created.status).toBe(201);
-      const id = created.json.connection.id as string;
-      // New operations are approved by a client that did not write them.
-      const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
-      for (const item of (await h.api('GET', `/connections/${id}/tools`, reviewer)).json.items) {
-        const approval = { approve: true, fingerprint: item.fingerprint };
-        expect((await h.api('PATCH', `/connections/${id}/tools/${item.name}`, reviewer, approval)).status).toBe(200);
-      }
+      await addRest(h, [
+        { name: 'large', method: 'GET', path: '/large', risk: 'read' },
+        { name: 'report_pdf', method: 'GET', path: '/report.pdf', risk: 'read' },
+      ]);
       const runId = await h.running([
         { connection: 'billing', tool: 'large' },
         { connection: 'billing', tool: 'report_pdf' },

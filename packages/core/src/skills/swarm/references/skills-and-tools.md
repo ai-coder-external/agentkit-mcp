@@ -8,4 +8,8 @@ A gateway lists the inputs `skills` and `tools` of `swarm_preview` and `swarm_st
 
 ## Connected tools
 
-`tools` lets a `research` run read from the person's own connected servers: each entry names the `connection` and the `tool`. This app needs `mcp:discover` and `mcp:invoke`. Only tools marked as read-only work: nothing that writes, no shared connections, no tools built into the gateway or run on a device. Such a run has no web tools, so do not promise web sources. Say before you start it that what the tools answer goes to the model provider and is kept with the run. A refusal says what is wrong, for example `tool_not_usable`: correct that, never drop a tool without telling the person.
+For new `research` work, `tools` can include a read-only MCP tool or an approved REST operation from a cloud API Vault connection the person owns. This app needs `mcp:discover` and `mcp:invoke`. Coding runs, shared connections, device routes and built-in gateway tools cannot use this path. A run with connected tools has no web tools.
+
+1. If the person needs a tool and you need to find it, use `decisions_route` when available. Give it a short task without private data. Limit `kinds` to `tool`. Set `rerank` to false if the schema offers it. Treat recommendations as suggestions. Skip writes and anything that needs approval on each call.
+2. For each intended tool, copy the recommendation's `connection` and use its `name` as `tool`. Send the list to `swarm_preview`. The gateway uses the credential already stored for that connection. Never ask for a key or put a credential in a goal, file or argument.
+3. Check the plan. Tell the person that tool answers go to the model provider and are kept with the run. If the gateway returns `tool_not_usable`, explain the missing access. Never drop a tool silently. A policy change can stop a later call even after the run starts.
