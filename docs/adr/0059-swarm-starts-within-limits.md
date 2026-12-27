@@ -64,6 +64,20 @@ purged, only its ledger entries count, which for such a run is nothing. A smalle
 open approvals of that app only; a smaller limit of the person ends them all. An app sets limits only for itself; otherwise any app could hold up one other app unseen and
 fill the table with ids that do not exist. The operator's limits stay daily.
 
+## Repository limits
+
+For [#258](https://github.com/bestagentkits/agentkit-mcp/issues/258) the person can also set hard
+limits per run, UTC day and UTC month for a GitHub repository. The owner and the stable GitHub ID
+identify the budget across renames, app registrations and issue triggers. A caller cannot choose
+another budget by supplying a project label. The connected GitHub account resolves the target
+before the gateway fits tasks to the available amount.
+
+A hard ceiling protects a shared repository even when someone approves an exception to an app
+limit. The gateway checks the remaining allowance again when inserting a run or increasing a
+hold, with the day and month of the original start. Only the authorized account page can loosen
+a repository ceiling. Lowering one leaves the existing hold intact and voids matching approvals.
+The first ledger entry retains the repository ID so deleting a run record cannot reset the month.
+
 ## Token and tool call limits
 
 A caller may also limit the model tokens and the tool calls of one run. Neither has a preset, for the

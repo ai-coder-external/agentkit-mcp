@@ -400,6 +400,17 @@ const SwarmLimits = z.object({
       }),
     )
     .describe('Limits for the runs of single apps: all for the person, only its own for an app'),
+  repositories: z
+    .array(
+      z.object({
+        repositoryId: count(),
+        perRunMicros: count().nullable(),
+        perDayMicros: count().nullable(),
+        perMonthMicros: count().nullable(),
+      }),
+    )
+    .optional()
+    .describe('Only for the owner. Hard limits across apps, triggers and approvals for a GitHub repository.'),
   version: count().describe('Changes with every change of a limit; pass it back to set them'),
   settingsUrl: z
     .string()
@@ -873,7 +884,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/limits/lower',
     operationId: 'lowerSwarmLimits',
     summary: 'Set a limit that is new or smaller, at once; never raises or removes one',
-    description: `Applies to runs that start from now on; the answer names a run that is still working. A request that was asked for under the earlier limits has to be asked for again. ${OWNER_ALSO}`,
+    description: `Applies to runs that start from now on; the answer names a run that is still working. Only the owner can set a repository limit. A smaller limit voids matching approvals and also applies to cap increases. ${OWNER_ALSO}`,
     body: 'SwarmLowerLimitsRequest',
     ok: { 200: 'SwarmLimitsLowered' },
     buckets: ['tool_call', 'api_mutation'],

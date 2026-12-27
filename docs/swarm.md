@@ -45,6 +45,23 @@ Check **Recent deliveries** on the App and redeliver failures. A signed notice g
 work is affected. The audit event `swarm.github.access_lost` gives the reason without repository names.
 This path has been tested with simulated deliveries only.
 
+## Limit spending on a GitHub repository
+
+Use the numeric `terms.repository.repositoryId` from a preview. The owner's console can send
+`POST /swarm/limits/lower` with, for example, `{"repositoryId":7001,"perDayMicros":2000000}`
+for 2 USD per UTC day. Add `perRunMicros` or `perMonthMicros` for the other periods. Only the trusted
+account page can raise or remove these limits. See the [authorization rules](auth-contract.md).
+
+The same limit follows a rename and covers all apps and issue triggers of that owner. While any
+repository limit is set, coding requires GitHub to verify the target. A single
+approval cannot lift it. A smaller limit leaves existing holds in place, so cancel an active run
+if it must stop now. The ledger keeps the repository ID on the first hold after records expire.
+Migration 0084 adds that ID for runs still on file. Earlier deleted records cannot be attributed.
+
+Before rolling back to a gateway without repository limits, stop new starts for affected owners and
+cancel work that must stop. Leave the added table and ledger column in place. The older gateway
+ignores them, so keep starts stopped until a gateway that enforces the limits is back.
+
 ## Several issues in one run
 
 `SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in

@@ -278,7 +278,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
-    fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId'],
+    fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId'],
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/(?:connect|disconnect)$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },

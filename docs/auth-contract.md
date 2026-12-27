@@ -899,8 +899,8 @@ is no tool, route or advertised scope.
   ([configuration](configuration.md)). A run counts for the day it started, also when it works past
   midnight, with its whole limit until it ended and then with what it cost; one whose highest cost is
   not known uses up the day. The start checks every limit and holds the amount in one database step, so
-  starts at the same moment cannot pass a limit together. A person can approve a run past their own
-  limit, or raise the limit of a working one past it; nobody passes that of the operator
+  starts at the same moment cannot pass a limit together. A person can approve a run past an account
+  or app limit, or raise the limit of a working one past it. Nobody passes that of the operator
   (`429 gateway_limit`). An owner's limits count what the owner is charged, never more than the limit of
   the run; those of the operator count what providers charged when that is more. No refusal names what
   is left for everyone, which would tell what others spent. An agent sees the limits and what is left of
@@ -912,6 +912,15 @@ is no tool, route or advertised scope.
   `PUT /swarm/limits` and `swarm_limits` take `perMonthMicros` and `clientId`; an app can name only its
   own client id, the person any. `PUT` leaves the month unchanged when `perMonthMicros` is left out, and
   any change of any limit changes the one `version`. An app is listed only its own limits (`apps`).
+- **Repository limits.** For one GitHub repository, use its positive numeric `repositoryId` on
+  `POST /swarm/limits/lower` from the owner console, or on `PUT /swarm/limits` from the account page.
+  Supplying a `clientId` at the same time is invalid. Only the owner sees `repositories` on
+  `GET /swarm/limits`. The list shows up to 100 repositories in ID order. Limits beyond the first 100
+  still apply. Agents cannot list or change repository limits. A repository limit binds every
+  app and trigger of that owner, including approvals and increases to the cap of a running job.
+  An explicit amount above the remaining allowance gets `429 limit_reached`. Without a named amount,
+  the smallest remaining limit applies. A smaller repository limit invalidates matching approvals and
+  leaves existing holds in place.
 - **Lowering and raising a limit.** `POST /swarm/limits/lower` (`swarm:run`, or a console token with
   `swarm:manage`) and the `swarm_limits` tool set a new or smaller limit at once and refuse to raise or
   remove one (`403 limit_not_lowered`, with the link in `settingsUrl`). Raising and removing belongs to
