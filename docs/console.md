@@ -153,7 +153,15 @@ integer offset in milliseconds from the same origin. The example shows the first
   "outcome": "completed",
   "review": "succeeded",
   "tasks": [
-    { "task": 1, "state": "succeeded", "after": [], "attempts": 1, "artifacts": 1, "checkpointMs": 1000, "prCreatedMs": 5000 }
+    {
+      "task": 1,
+      "state": "succeeded",
+      "after": [],
+      "attempts": 1,
+      "artifacts": 1,
+      "checkpointMs": 1000,
+      "prCreatedMs": 5000
+    }
   ]
 }
 ```

@@ -1661,6 +1661,44 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     expectOnlyReceipt();
   });
 
+  test('restarts a test with the saved lockfile and new files when the snapshot is stale', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    await sandbox.writeFile('package-lock.json', bytes('{"lockfileVersion":2}\n'));
+    const taken = await sandbox.snapshot();
+    if (!taken.ok || !taken.snapshotId) throw new Error('The test needs a snapshot');
+
+    // Only the patch has the new lockfile and test. The interrupted command leaves an unsaved marker.
+    const lock = '{"lockfileVersion":3,"packages":{}}\n';
+    await sandbox.writeFile('package-lock.json', bytes(lock));
+    await sandbox.writeFile(
+      'test/check.cjs',
+      bytes(`
+      const fs = require('node:fs');
+      if (require('../package-lock.json').lockfileVersion !== 3 || fs.existsSync('running')) process.exit(1);
+      if (process.argv.includes('--wait')) {
+        fs.writeFileSync('running', 'yes');
+        setTimeout(() => {}, 60_000);
+      }
+    `),
+    );
+    const patch = await change(sandbox);
+    const checkpoint = saved(patch, { snapshotId: taken.snapshotId });
+    const check = ['node', 'test/check.cjs'];
+    const running = sandbox.exec(command([...check, '--wait']));
+    await vi.waitFor(() => expect(existsSync(join(container.directory, 'running'))).toBe(true));
+    container.lose();
+    await container.commandEnded();
+    expect(await running).toMatchObject({ ok: false, error: { code: 'sandbox_unavailable' } });
+
+    const next = start(SNAPSHOTS_ON);
+    expect(await next.open(request(checkpoint))).toMatchObject({ origin: 'patch' });
+    expect(container.started.at(-2)).toMatchObject({ containerSnapshot: { id: taken.snapshotId } });
+    expect(await content(next, 'package-lock.json')).toBe(lock);
+    expect(await next.exec(command(check))).toMatchObject({ ok: true, exitCode: 0 });
+    expect(await change(next)).toEqual(patch);
+  });
+
   test('restore only when they are known, of this image and equal to the patch', async () => {
     const sandbox = start(SNAPSHOTS_ON);
     await sandbox.open(request());
