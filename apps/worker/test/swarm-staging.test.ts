@@ -145,8 +145,51 @@ describe('the gateway deploy', () => {
     }
   });
 
+  it('checks dependent settings before a partial shutdown can prevent startup', () => {
+    const current = target(config(shipped(), 'apps/worker'), 'staging');
+    expect(swarmGuard(current).problems).toEqual([]);
+    const vars = { ...current.vars };
+    for (const name of [
+      'SWARM_ENABLED',
+      'SWARM_GITHUB_ENABLED',
+      'SWARM_PREVIEW_DOMAIN',
+      'SWARM_SKILLS_ENABLED',
+      'SWARM_TOOLS_ENABLED',
+      'SWARM_CI_FIX_ENABLED',
+      'SWARM_GITHUB_TRIGGERS_ENABLED',
+    ])
+      delete vars[name];
+    expect(swarmGuard({ vars })).toEqual({ problems: [], secrets: [] });
+    for (const name of ['SWARM_SKILLS_ENABLED', 'SWARM_TOOLS_ENABLED', 'SWARM_PREVIEW_DOMAIN']) {
+      const value = name === 'SWARM_PREVIEW_DOMAIN' ? 'preview.example' : 'true';
+      expect(swarmGuard({ vars: { ...vars, [name]: value } }).problems).toEqual([`${name} needs SWARM_ENABLED`]);
+    }
+    for (const name of ['SWARM_CI_FIX_ENABLED', 'SWARM_GITHUB_TRIGGERS_ENABLED']) {
+      const partial = { ...vars, SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'false', [name]: 'true' };
+      expect(swarmGuard({ ...current, vars: partial }).problems).toEqual([`${name} needs SWARM_GITHUB_ENABLED`]);
+    }
+  });
+
+  it('checks the webhook secret only for enabled GitHub triggers', () => {
+    const current = target(config(shipped(), 'apps/worker'), 'staging');
+    const vars = { ...current.vars, SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true' };
+    const check = (value: string) =>
+      swarmGuard({ ...current, vars: { ...vars, SWARM_GITHUB_TRIGGERS_ENABLED: value } });
+    expect(check('false').secrets).not.toContain('SWARM_GITHUB_WEBHOOK_SECRET');
+    expect(check('true').secrets).toContain('SWARM_GITHUB_WEBHOOK_SECRET');
+    expect(check('true').problems).toEqual([]);
+  });
+
   it('is refused for a spelling that the gateway could read differently', () => {
-    for (const name of ['SWARM_ENABLED', 'SWARM_GITHUB_ENABLED', 'SWARM_OWNER_ONLY']) {
+    for (const name of [
+      'SWARM_ENABLED',
+      'SWARM_GITHUB_ENABLED',
+      'SWARM_OWNER_ONLY',
+      'SWARM_SKILLS_ENABLED',
+      'SWARM_TOOLS_ENABLED',
+      'SWARM_CI_FIX_ENABLED',
+      'SWARM_GITHUB_TRIGGERS_ENABLED',
+    ]) {
       for (const value of ['1', 'TRUE', ' true', 'yes', '']) {
         const { problems } = swarmGuard({ vars: { [name]: value } });
         expect(problems).toEqual([`${name} must be "true" or "false", or be left out`]);
