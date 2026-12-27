@@ -231,3 +231,40 @@ A new price or model is a code change: a price change needs a new price version 
 | No preview button, or the preview closes                 | Previews need the domain, `PREVIEWS=on` and the label key; a preview closes when the agent finishes or waits                 |
 
 On AgentKit's staging, `pnpm check:swarm:staging` reads what exists and names what is missing.
+
+## Measure paid beta cohorts
+
+Use an approved observation window and a reconciled export when available. To check the calculation
+locally, pipe a synthetic snapshot to the operator script.
+
+```sh
+echo '{"source":"fixture","start":0,"asOf":2678400000,"people":[]}' | node scripts/swarm-cohorts.mjs
+```
+
+The script reads one JSON object from standard input, writes aggregates only and makes no network calls.
+The [input schema](../packages/swarm/src/cohort-report.ts) and [examples](../packages/swarm/test/cohort-report.test.ts)
+use opaque IDs and UTC milliseconds. Never include contact details, prompts, payment credentials or
+repository names. Use one row per person, task and purchase, including history before the window.
+Task and purchase IDs must each be unique across the export. Resolve duplicates and reversals at the
+source. A fixture demonstrates the calculation and cannot count toward a launch gate.
+
+- Set `source` to `fixture` or `settled-export`. The first 30 days begin at `start`. Set `days` explicitly
+  for an extended observation window. `asOf` is the exclusive end of known data. Report incomplete
+  windows as provisional. A fraction with no eligible denominator is null.
+- Exclude staff and bots. Activation is the first useful completed task. A paying customer has a settled
+  customer purchase within the window with a positive amount left after reversals. Ignore promotional
+  funding. Conversion counts activated people who also paid, divided by everyone activated.
+- Time to first useful result starts at the first task attempt, including unsuccessful attempts.
+  Report the median and p95 by nearest rank. Activations by channel use fixed categories. Omitted
+  channels count as unknown.
+- Among payers, count two distinct paid sessions for repeat usage and two distinct retained purchases for
+  repeat funding. Count only customer-funded tasks marked paid by settlement. The task completion
+  denominator includes unfinished paid tasks started in the window. A task must finish within the
+  window to count as completed.
+- D7 and D30 count an activated person who started work in that 24-hour interval after activation.
+  Include the person only once the full interval has elapsed. Supply later follow-up even when the
+  acquisition window has ended.
+- Supply settled and reversed amounts in millionths of a US dollar as of the snapshot date. Deposits
+  measure funding. Review revenue, margins, refunds and costs separately against the managed ledger.
+  Keep the technical gates and owner sign-off in [#262](https://github.com/bestagentkits/agentkit-mcp/issues/262)
+  separate from these numbers. Extend observation if the sample is too small.
