@@ -43,6 +43,9 @@ export const SWARM_LIMITS = {
   limitedAppsMax: 100,
   /** Repository limits shown to their owner. */
   limitedRepositoriesMax: 100,
+  /** The owner can group repositories under shared ceilings. */
+  repositoriesPerProjectMax: 20,
+  limitedProjectsMax: 100,
   /** How often a start is tried again when other starts used up what it had just been offered. */
   startTries: 5,
   /** How long a request waits for a decision, and how long an approval may be used once given. */

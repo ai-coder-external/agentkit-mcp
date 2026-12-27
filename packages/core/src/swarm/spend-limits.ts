@@ -108,11 +108,11 @@ export const allCostSql = (day: DaySql) => sumSql(BORNE, startedOn(day));
  * kept, of one app when `client` is given: the runs still stored, and from the ledger those whose
  * records were deleted.
  */
-export function periodSpentSql({ client, repository, ...period }: DaySql & { client?: string; repository?: string }) {
+export function periodSpentSql({ client, members, ...period }: DaySql & { client?: string; members?: string }) {
   const { owner, from, to, except } = period;
   const scope = (alias: 'r' | 's') => {
     if (client) return ` AND ${alias}.client_id = ${client}`;
-    if (!repository) return '';
+    if (!members) return '';
     // A content purge removes the repository from the request before the run record expires.
     // The opening hold keeps its identity across both deletion steps.
     const id =
@@ -120,7 +120,7 @@ export function periodSpentSql({ client, repository, ...period }: DaySql & { cli
         ? 's.repository_id'
         : `COALESCE((SELECT h.repository_id FROM swarm_ledger h WHERE h.owner = r.owner AND h.run_id = r.id AND h.seq = 0),
         json_extract(r.request, '$.assignments[0].target.repositoryId'))`;
-    return ` AND ${id} = ${repository}`;
+    return ` AND ${id} IN (SELECT value FROM json_each(${members}))`;
   };
   const stored = sumSql(CHARGED, `r.owner = ${owner} AND ${startedOn(period)}${scope('r')}`);
   const deleted = `(SELECT COALESCE(SUM(CASE l.kind WHEN 'hold' THEN l.amount_micros WHEN 'release' THEN -l.amount_micros ELSE 0 END), 0)
@@ -143,16 +143,22 @@ export function repositoryBudgetSql(
 ) {
   const max = SWARM_LIMITS.largestLimitMicros;
   const room = (limit: string, period: DaySql) =>
-    `CASE WHEN ${limit} IS NULL THEN ${max} ELSE COALESCE(${limit} - ${periodSpentSql({ ...period, repository })}, 0) END`;
+    `CASE WHEN ${limit} IS NULL THEN ${max} ELSE COALESCE(${limit} - ${periodSpentSql({ ...period, members: 'q.members' })}, 0) END`;
   const ceiling = `MAX(0, MIN(COALESCE(q.run_limit, ${max}), ${room('q.day_limit', day)},
     ${room('q.month_limit', { ...day, ...month })}))`;
-  // Zero on a run means uncapped. No such run fits any repository limit.
-  const select = guard ? `${guard.cap} > 0 AND ${guard.cap} <= ${ceiling}` : ceiling;
-  const sql = `(SELECT ${select} FROM swarm_repository_limits q WHERE q.owner = ${day.owner} AND q.repository_id = ${repository})`;
+  // Overlapping projects and the individual repository each bind. An empty set has no ceiling.
+  const policies = `SELECT json_array(repository_id) AS members, run_limit, day_limit, month_limit
+    FROM swarm_repository_limits WHERE owner = ${day.owner} AND repository_id = ${repository}
+    UNION ALL SELECT repository_ids, run_limit, day_limit, month_limit
+    FROM swarm_project_limits WHERE owner = ${day.owner} AND ${repository} IN (SELECT value FROM json_each(repository_ids))`;
+  // A cap of zero means uncapped and does not fit any policy.
+  const allowed = guard ? `(${guard.cap} > 0 AND ${guard.cap} <= ${ceiling})` : ceiling;
+  const sql = `(SELECT MIN(${allowed}) FROM (${policies}) q)`;
   if (!guard) return sql;
   // With GitHub disabled a caller supplies the target. Such an id proves no exemption from limits.
   return `((${repository} IS NULL OR ${guard.verified} OR NOT EXISTS (
     SELECT 1 FROM swarm_repository_limits WHERE owner = ${day.owner}
+    UNION ALL SELECT 1 FROM swarm_project_limits WHERE owner = ${day.owner}
   )) AND COALESCE(${sql}, 1))`;
 }
 

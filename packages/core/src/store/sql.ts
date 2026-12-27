@@ -2838,6 +2838,21 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
     columns: [{ table: 'swarm_triggers', column: 'per_month_micros', definition: 'INTEGER' }],
   },
+  {
+    id: '0086_swarm_project_limits',
+    // The sorted set is the key. A run never supplies or chooses a project.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_project_limits (
+        owner TEXT NOT NULL,
+        repository_ids TEXT NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_ids)
+      )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

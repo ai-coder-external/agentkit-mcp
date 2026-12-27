@@ -51030,6 +51030,14 @@ components:
           description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
           type: integer
           exclusiveMinimum: 0
+        projectRepositoryIds:
+          description: "Shared project ceiling across these distinct GitHub repository IDs. Choose only one scope."
+          minItems: 2
+          maxItems: 20
+          type: array
+          items:
+            type: integer
+            exclusiveMinimum: 0
         perRunMicros:
           description: "What each run may cost at most, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is."
           anyOf:
@@ -51085,6 +51093,14 @@ components:
           description: "GitHub repository ID. Only the owner can set these limits. Do not combine with clientId."
           type: integer
           exclusiveMinimum: 0
+        projectRepositoryIds:
+          description: "Shared project ceiling across these distinct GitHub repository IDs. Choose only one scope."
+          minItems: 2
+          maxItems: 20
+          type: array
+          items:
+            type: integer
+            exclusiveMinimum: 0
         clientId:
           description: "Set these as the limits for the runs of this app alone"
           type: string
